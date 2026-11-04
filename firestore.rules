@@ -16,8 +16,9 @@ service cloud.firestore {
 
     // 個人資料：只有自己能讀寫
     match /users/{userId} {
-      allow read, write: if signedIn() && uid() == userId
-        && (request.method == 'delete' || request.resource.data.keys().hasOnly(['name', 'hid', 'updatedAt']));
+      allow read, delete: if signedIn() && uid() == userId;
+      allow create, update: if signedIn() && uid() == userId
+        && request.resource.data.keys().hasOnly(['name', 'hid', 'updatedAt']);
     }
 
     // 邀請碼：知道代碼的人才讀得到那一筆（不能列出全部）
@@ -49,7 +50,7 @@ service cloud.firestore {
       // 一般成員：改家庭名稱、設定、目前的邀請碼，以及自己的暱稱
       function memberEdit() {
         return isMember(hid)
-          && changed().hasOnly(['name', 'settings', 'inviteCode', 'members', 'updatedAt'])
+          && changed().hasOnly(['name', 'settings', 'inviteCode', 'inviteExpiresAt', 'members', 'updatedAt'])
           && (!changed().hasAny(['members'])
               || (memberDiff().affectedKeys().hasOnly([uid()]) && memberDiff().removedKeys().size() == 0));
       }
@@ -64,7 +65,7 @@ service cloud.firestore {
       // 建立者：可以移除別人、設定島帳號，但不能直接加人、不能移掉自己
       function ownerEdit() {
         return isMember(hid) && resource.data.ownerUid == uid()
-          && changed().hasOnly(['name', 'settings', 'inviteCode', 'members', 'islandUid', 'updatedAt'])
+          && changed().hasOnly(['name', 'settings', 'inviteCode', 'inviteExpiresAt', 'members', 'islandUid', 'updatedAt'])
           && memberDiff().addedKeys().size() == 0
           && uid() in request.resource.data.members
           && (request.resource.data.islandUid == null || !(request.resource.data.islandUid in request.resource.data.members));

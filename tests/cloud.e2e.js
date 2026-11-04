@@ -1,0 +1,188 @@
+// 雲端模式端對端測試（Auth＋Firestore 模擬器）：npm run test:cloud
+// 開三個瀏覽器（你、伴侶、二姊），實際操作 app
+const { chromium } = require('playwright');
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const ROOT = path.resolve(__dirname, '..');
+const OUT = path.join(__dirname, 'out');
+fs.mkdirSync(OUT, { recursive: true });
+const PORT = 5180, URL = 'http://localhost:' + PORT + '/index.html';
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
+
+let fails = 0, passes = 0;
+function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++; console.log('  ✗ ' + m); } }
+
+(async () => {
+  const server = http.createServer((req, res) => {
+    const f = path.join(ROOT, decodeURIComponent(req.url.split('?')[0]));
+    if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()){ res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream' });
+    fs.createReadStream(f).pipe(res);
+  }).listen(PORT);
+
+  const b = await chromium.launch();
+  const errs = [];
+  async function phone(name){
+    const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+    await ctx.addInitScript(() => { localStorage.setItem('pantry.emu', '1'); localStorage.setItem('pantry.tourSeen', '1'); });
+    const p = await ctx.newPage();
+    p.on('pageerror', e => errs.push(name + ': ' + e.message));
+    await p.goto(URL);
+    p.E = (fn, a) => p.evaluate(fn, a);
+    p.until = (fn, a, ms) => p.waitForFunction(fn, a, { timeout: ms || 8000 }).then(() => true, () => false);
+    p.shot = n => p.screenshot({ path: path.join(OUT, 'cloud-' + n + '.png') });
+    return p;
+  }
+  async function signup(p, nick, email){
+    await p.waitForSelector('[data-gate=signup]');
+    await p.click('[data-gate=signup]');
+    await p.fill('#g-name', nick); await p.fill('#g-email', email); await p.fill('#g-pw', 'secret123');
+    await p.click('#gate-form button[type=submit]');
+    await p.waitForSelector('#gate-create', { timeout: 8000 });
+  }
+  const qty = (p, name) => p.E(n => { const it = db.items.find(i => i.name === n); return it ? it.quantity : null; }, name);
+
+  try {
+    console.log('註冊與建立家庭');
+    const A = await phone('你');
+    await A.waitForSelector('#gate');
+    ok(await A.isVisible('[data-gate=signup]') && await A.isHidden('.tabbar'), '沒登入時顯示登入畫面，底部分頁隱藏');
+    await A.shot('login');
+    await A.fill('#g-email', 'nobody@test.com'); await A.fill('#g-pw', 'wrongpass');
+    await A.click('#gate-form button[type=submit]');
+    ok(await A.until(() => !document.getElementById('gate-err').hidden), '帳號不存在 → 顯示錯誤');
+    ok((await A.textContent('#gate-err')).includes('電子郵件或密碼不對'), '錯誤訊息是中文：「電子郵件或密碼不對」＋代碼');
+    await signup(A, '小明', 'me@test.com');
+    ok((await A.textContent('#gate')).includes('嗨，小明'), '註冊後問要建立還是加入家庭');
+    await A.shot('household');
+    await A.fill('#g-hname', '我們家');
+    await A.click('#gate-create button[type=submit]');
+    ok(await A.until(() => !cloud.gate && document.querySelector('.home-head')), '建立家庭後進到首頁');
+    ok(await A.isVisible('.tabbar'), '底部分頁出現');
+    ok(await A.E(() => db.categories.length) === 3, '新家庭有預設的 3 個分類');
+
+    console.log('新增物品');
+    await A.goto(URL + '#/new'); await A.waitForSelector('#item-form');
+    await A.fill('[name=f-name]', '雞蛋'); await A.click('.unit-opt[data-unit="顆"]');
+    await A.fill('#f-qty', '8'); await A.fill('#f-red', '6');
+    await A.click('#ep-daily [data-m=same]');
+    await A.fill('#ep-daily input[data-i="0"]', await A.E(() => ymd(Date.now() + 20 * 86400000)));
+    await A.$eval('#ep-daily input[data-i="0"]', el => el.dispatchEvent(new Event('change', { bubbles: true })));
+    await A.click('#item-form button[type=submit]');
+    ok(await A.until(() => db.items.some(i => i.name === '雞蛋')), '新增「雞蛋」');
+    const code = await A.E(() => cloud.house.inviteCode);
+    ok(/^[A-Z0-9]{6}$/.test(code), '家庭有 6 碼邀請碼：' + code);
+    await A.goto(URL + '#/settings'); await A.waitForSelector('.code-big');
+    ok((await A.textContent('.code-big')).trim() === code && (await A.textContent('#view')).includes('剩 7 天'), '設定頁顯示邀請碼與「剩 7 天」');
+    await A.shot('settings');
+
+    console.log('伴侶用邀請碼加入');
+    const B = await phone('伴侶');
+    await signup(B, '小美', 'partner@test.com');
+    await B.fill('#g-code', 'ZZZZZZ'); await B.click('#gate-join button[type=submit]');
+    ok(await B.until(() => !document.getElementById('gate-err').hidden && /找不到這個邀請碼/.test(document.getElementById('gate-err').textContent)), '打錯邀請碼 → 「找不到這個邀請碼」');
+    await B.fill('#g-code', code.toLowerCase()); await B.click('#gate-join button[type=submit]');
+    ok(await B.until(() => !cloud.gate && db.items.some(i => i.name === '雞蛋')), '輸入邀請碼（小寫也可以）加入，看到同一份庫存');
+    ok(await qty(B, '雞蛋') === 8, '伴侶看到雞蛋 8 顆');
+    ok(await A.until(() => Object.keys(cloud.house.members).length === 2), '你的手機上成員變成 2 人');
+    ok(await B.E(() => batchesOf(db.items.find(i => i.name === '雞蛋'), 'daily')[0].exp) !== null, '效期批次也同步過來');
+
+    console.log('即時同步、誰按的');
+    await A.goto(URL); await B.goto(URL);
+    await A.waitForSelector('.card'); await B.waitForSelector('.card');
+    const egg = await A.E(() => db.items.find(i => i.name === '雞蛋').id);
+    await B.click(`[data-act=consume][data-id="${egg}"]`);
+    ok(await A.until(() => db.items.find(i => i.name === '雞蛋').quantity === 7), '伴侶按「用掉」→ 你的手機自動變 7');
+    ok(await A.until(id => document.querySelector(`[data-act=consume][data-id="${id}"]`).closest('.card').querySelector('.qty b').textContent === '7', egg), '你的首頁畫面也更新成 7');
+    await A.goto(URL + '#/item/' + egg); await A.waitForSelector('.hist');
+    ok((await A.textContent('.hist')).includes('小美'), '歷史紀錄顯示「小美」按的');
+
+    console.log('兩個人同時按');
+    await A.goto(URL); await A.waitForSelector('.card');
+    await Promise.all([A.click(`[data-act=consume][data-id="${egg}"]`), B.click(`[data-act=consume][data-id="${egg}"]`)]);
+    ok(await A.until(() => db.items.find(i => i.name === '雞蛋').quantity === 5) && await B.until(() => db.items.find(i => i.name === '雞蛋').quantity === 5), '同時各按一次「用掉」→ 兩邊都是 5（不會互相蓋掉）');
+    ok(await A.E(id => poolSum(getItem(id), 'daily') === getItem(id).quantity, egg), '效期批次的總數仍等於數量');
+    await A.click('#toast button');
+    ok(await B.until(() => db.items.find(i => i.name === '雞蛋').quantity === 6), '你按「復原」→ 伴侶那邊也回到 6');
+
+    console.log('補貨（含效期）');
+    await B.E(id => openRestock(id, { pool: 'daily' }), egg); await B.waitForSelector('#sheet [data-ok]');
+    await B.click('.pick-btn[data-n="2"]'); await B.click('#rs-exp [data-m=same]');
+    const d40 = await B.E(() => ymd(Date.now() + 40 * 86400000));
+    await B.fill('#rs-exp input[data-i="0"]', d40); await B.$eval('#rs-exp input[data-i="0"]', el => el.dispatchEvent(new Event('change', { bubbles: true })));
+    await B.click('#sheet [data-ok]');
+    ok(await A.until(d => { const it = db.items.find(i => i.name === '雞蛋'); return it.quantity === 8 && it.batches.some(b => b.exp === d && b.qty === 2); }, d40), '伴侶補貨 +2（填效期）→ 你看到 8 顆、多一批 2 顆');
+
+    console.log('填表單時不被打斷');
+    await A.goto(URL + '#/edit/' + egg); await A.waitForSelector('#item-form');
+    await A.fill('[name=f-loc]', '冰箱上層');
+    await B.goto(URL); await B.waitForSelector('.card');
+    await B.click(`[data-act=consume][data-id="${egg}"]`);
+    ok(await A.until(() => db.items.find(i => i.name === '雞蛋').quantity === 7), '你在編輯時，伴侶的變動照樣同步進來');
+    ok(await A.inputValue('[name=f-loc]') === '冰箱上層', '正在填的欄位沒有被清掉');
+    await A.click('#item-form button[type=submit]');
+    ok(await B.until(() => db.items.find(i => i.name === '雞蛋').location === '冰箱上層'), '你儲存的修改同步到伴侶');
+    ok(await A.E(() => db.items.find(i => i.name === '雞蛋').quantity) === 7, '儲存編輯不會把數量蓋回舊值');
+
+    console.log('二姊家完全分開');
+    const C = await phone('二姊');
+    await signup(C, '二姊', 'sister@test.com');
+    await C.fill('#g-hname', '二姊家'); await C.click('#gate-create button[type=submit]');
+    ok(await C.until(() => !cloud.gate && db.categories.length === 3), '二姊建立自己的家庭');
+    ok(await C.E(() => db.items.length) === 0, '二姊看不到我們家的物品');
+    ok(await C.E(() => cloud.house.inviteCode) !== code, '二姊有自己的邀請碼');
+    const sisterReadsUs = await C.E(hid => cloud.fs.collection('households').doc(hid).collection('items').get().then(() => 'read', e => e.code), await A.E(() => cloud.hid));
+    ok(sisterReadsUs === 'permission-denied', '二姊直接讀我們家的資料會被擋（permission-denied）');
+
+    console.log('重新整理、離線快取');
+    await B.reload();
+    ok(await B.until(() => !cloud.gate && db.items.some(i => i.name === '雞蛋')), '重新整理後不用重新登入，資料還在');
+
+    console.log('暱稱、家庭名稱');
+    await B.goto(URL + '#/settings'); await B.waitForSelector('#s-myname');
+    await B.fill('#s-myname', '美美'); await B.click('[data-act=my-name]');
+    ok(await A.until(() => Object.values(cloud.house.members).includes('美美')), '伴侶改暱稱 → 你這邊看到「美美」');
+    ok(!(await B.$('[data-act=member-remove]')), '伴侶（不是建立者）沒有「移出」按鈕');
+
+    console.log('換邀請碼、移出成員');
+    await A.goto(URL + '#/settings'); await A.waitForSelector('[data-act=invite-new]');
+    await A.click('[data-act=invite-new]'); await A.click('#sheet [data-ok]');
+    ok(await A.until(c => cloud.house.inviteCode !== c, code), '換一組新的邀請碼');
+    const D = await phone('路人');
+    await signup(D, '路人', 'other@test.com');
+    await D.fill('#g-code', code); await D.click('#gate-join button[type=submit]');
+    ok(await D.until(() => !document.getElementById('gate-err').hidden), '舊邀請碼換掉後就不能用了');
+    await A.click('[data-act=member-remove]'); await A.click('#sheet [data-ok]');
+    ok(await B.until(() => cloud.gate === 'household'), '你把伴侶移出 → 伴侶回到「建立或加入家庭」');
+    ok((await B.textContent('#gate')).includes('你已經不在「我們家」這個家庭了'), '伴侶看到說明');
+    ok(await B.E(() => db.items.length) === 0, '被移出後畫面上沒有我們家的資料');
+
+    console.log('登出、忘記密碼');
+    await A.goto(URL + '#/settings'); await A.waitForSelector('[data-act=logout]');
+    await A.click('[data-act=logout]');
+    ok(await A.until(() => cloud.gate === 'login'), '登出後回到登入畫面');
+    await A.fill('#g-email', 'me@test.com'); await A.click('[data-gate=reset]');
+    ok(await A.until(() => /已寄出重設密碼信/.test(document.getElementById('gate').textContent)), '忘記密碼 → 「已寄出重設密碼信」');
+    await A.fill('#g-email', 'me@test.com'); await A.fill('#g-pw', 'secret123'); await A.click('#gate-form button[type=submit]');
+    ok(await A.until(() => !cloud.gate && db.items.some(i => i.name === '雞蛋' && i.quantity === 7)), '重新登入，資料都在（雞蛋 7 顆）');
+
+    console.log('單機資料不會被上傳');
+    const L = await b.newContext({ viewport: { width: 390, height: 844 } });
+    await L.addInitScript(() => { localStorage.setItem('pantry.tourSeen', '1'); if (!localStorage.getItem('pantry.v1')) localStorage.setItem('pantry.v1', JSON.stringify({ version: 2, categories: [], items: [{ id: 'x1', name: '單機的牛奶', categoryId: 'c', unit: '瓶', mode: 'count', quantity: 2, redLine: 0 }], logs: [] })); localStorage.setItem('pantry.emu', '1'); });
+    const Lp = await L.newPage(); await Lp.goto(URL); await Lp.waitForSelector('#gate');
+    ok((await Lp.textContent('#gate')).includes('這支手機上還有單機版的資料（1 項）'), '登入畫面提示：手機上還有單機版資料，可以匯出');
+    Lp.E = (fn, a) => Lp.evaluate(fn, a); Lp.until = (fn, a, ms) => Lp.waitForFunction(fn, a, { timeout: ms || 8000 }).then(() => true, () => false);
+    await signup(Lp, '測試', 'local@test.com'); await Lp.click('#gate-create button[type=submit]');
+    ok(await Lp.until(() => !cloud.gate) && await Lp.E(() => db.items.length) === 0, '建立新家庭後是空的，單機資料沒有被上傳');
+    ok(await Lp.E(() => JSON.parse(localStorage.getItem('pantry.v1')).items.length) === 1, '單機資料仍留在手機上，沒有被刪掉');
+
+    await A.goto(URL); await A.waitForSelector('.card'); await A.shot('home');
+  } catch (e) {
+    fails++; console.log('  ✗ 測試中斷：' + e.message.split('\n')[0]);
+  }
+  ok(errs.length === 0, '沒有 JS 錯誤 ' + errs.join(' | '));
+  await b.close(); server.close();
+  console.log(fails ? `\n${fails} 項失敗（${passes} 項通過）` : `\n全部通過（${passes} 項）`);
+  process.exit(fails ? 1 : 0);
+})();

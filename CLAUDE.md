@@ -8,13 +8,19 @@
 
 ## 第二階段（Firebase、LINE、個人島串接）
 - 需求與設計草案在 `docs/firebase-plan.md`，動工前先讀；其中「個人島」帳號的權限限制是硬性需求。
+- 雲端版：`index.html` 的 `FIREBASE_CONFIG` 有填才啟動，沒填就是單機版。
+- 改了 `firestore.rules`：
+  - 一定要跑 `npm run test:rules`
+  - 回覆裡要提醒使用者重新貼到 Firebase 主控台（步驟見 `docs/firebase-setup.md` 第 5 步）
+- 動到資料、同步或登入相關的程式：要跑 `npm run test:cloud`（模擬器）。
 
 ## 每次改版必做
 1. `index.html` 的 `APP_VERSION` 和 `sw.js` 的 `CACHE` 一起升版號。
 2. 交付前先跑檢查：
    - CSS 大括號要平衡
    - 每個 `<script>` 都要通過 `node --check`
-   - 用 Playwright 開手機尺寸實際操作，新功能＋舊功能都要測：`node tests/e2e.js`，新功能要把測試加進這支檔案
+   - 用 Playwright 開手機尺寸實際操作，新功能＋舊功能都要測：`npm test`（單機），新功能要把測試加進 `tests/e2e.js`；雲端相關加進 `tests/cloud.e2e.js`
+   - 第一次要先 `npm install`
 3. **一定要附測試清單給使用者**：
    - 存成 `docs/test-checklists/vX.Y.md`，跟這次改版一起 commit
    - 回覆裡也要直接列出來

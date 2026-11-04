@@ -219,6 +219,17 @@ button{cursor:pointer;touch-action:manipulation}
 .toast button.alt{background:#6B635B;color:#FFFDF9}
 .warn-banner{background:var(--red-bg);color:var(--red);border-radius:16px;padding:10px 14px;font-size:14px;margin:0 0 14px}
 
+/* ---------- 登入與家庭（v2.0） ---------- */
+.gate{max-width:440px;margin:0 auto;padding-top:12px}
+.gate-head{text-align:center;margin:0 0 14px}
+.gate-head h1{font-weight:400;font-size:24px;margin:4px 0 0}
+.gate .panel h2{margin-bottom:14px}
+.gate-notice{background:var(--green-bg);color:var(--green);border-radius:16px;padding:10px 14px;font-size:14px;margin:0 0 14px}
+.code-input{text-transform:uppercase;letter-spacing:4px;font-size:22px;text-align:center}
+.invite-box{background:var(--soft);border-radius:var(--radius-sm);padding:12px 14px;margin-top:12px}
+.invite-box small{color:var(--ink2);font-size:13px}
+.code-big{font-size:30px;letter-spacing:6px;margin:2px 0}
+
 /* ---------- 新手介紹（v1.7） ---------- */
 .head-r{display:flex;align-items:center;gap:8px;flex:0 0 auto}
 .help-btn{width:36px;height:36px;border-radius:50%;border:0;background:var(--soft);color:var(--ink2);display:inline-flex;align-items:center;justify-content:center}
@@ -343,7 +354,7 @@ button{cursor:pointer;touch-action:manipulation}
 
 <script>
 'use strict';
-var APP_VERSION = 'v1.7';
+var APP_VERSION = 'v2.0';
 var STORE_KEY = 'pantry.v1';
 var DAY = 86400000;
 
@@ -500,9 +511,8 @@ function catArt(cat, size){
 }
 
 /* ================= 資料層 =================
- * 目前存在這支手機的 localStorage。
- * 之後換成 Firebase：提供同樣的 load / save 介面即可，
- * 所有數量變動都只經過 applyChange()，到時改成 Firestore transaction。 */
+ * 單機版存在這支手機的 localStorage；設定 Firebase 後改存雲端（見下方「雲端」）。
+ * 所有數量變動都只經過 applyChange()。 */
 var LocalAdapter = {
   available: function(){
     try { localStorage.setItem('__t', '1'); localStorage.removeItem('__t'); return true; } catch (e) { return false; }
@@ -538,7 +548,7 @@ function normalizeDb(d){
   d.categories = Array.isArray(d.categories) ? d.categories : [];
   d.items = Array.isArray(d.items) ? d.items : [];
   d.logs = Array.isArray(d.logs) ? d.logs : [];
-  d.checks = Array.isArray(d.checks) ? d.checks : [];
+  d.checks = (Array.isArray(d.checks) ? d.checks : []).map(function(c){ return c.id ? c : Object.assign({ id: 'k_' + (c.at || uid()) }, c); });
   var s = d.settings && typeof d.settings === 'object' ? d.settings : {};
   d.settings = { warnDays: Math.max(0, toInt(s.warnDays, 30)), checkMonths: Math.max(1, toInt(s.checkMonths, 6)), lastCheckAt: s.lastCheckAt || null };
   d.items.forEach(function(it){
@@ -573,7 +583,454 @@ function normalizeDb(d){
   });
   return d;
 }
-function persist(){ adapter.save(db); }
+function persist(){ if (CLOUD) cloudPersist(); else adapter.save(db); }
+
+/* ================= 雲端（Firebase） =================
+ * FIREBASE_CONFIG 沒填時維持單機版（資料只在這支手機）。
+ * 填了之後：用電子郵件／密碼登入，資料存在 households/{hid} 底下，家人即時同步。
+ * - 數量變動（applyChange／復原）用 increment 寫入，兩個人同時按也不會互相蓋掉
+ * - 其他修改（新增、編輯、分類、設定…）用「跟上次同步的內容比對」只寫有變的文件
+ * - 遠端更新時，如果正在填表單或開著面板，先不重畫，關掉後再更新
+ * 設計見 docs/firebase-plan.md，安全規則見 firestore.rules */
+var FIREBASE_CONFIG = { apiKey: '', authDomain: '', projectId: '', appId: '' };
+var EMU = false;
+try { EMU = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && localStorage.getItem('pantry.emu') === '1'; } catch (e) {}
+var CLOUD = !!FIREBASE_CONFIG.apiKey || EMU;
+var cloud = {
+  auth: null, fs: null, user: null, profile: null, hid: null, house: null,
+  gate: 'loading', err: '', notice: '', ready: false, unsubs: [], pendingRender: false,
+  cache: {}, loaded: {}, synced: {}, known: {}
+};
+var COLS = ['categories', 'items', 'logs', 'checks'];
+var CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+var INVITE_DAYS = 7;
+
+function clean(o){ return JSON.parse(JSON.stringify(o)); }
+// 欄位順序固定的字串，用來比對內容有沒有變
+function stable(o){
+  if (o === null || typeof o !== 'object') return JSON.stringify(o);
+  if (Array.isArray(o)) return '[' + o.map(stable).join(',') + ']';
+  return '{' + Object.keys(o).filter(function(k){ return o[k] !== undefined; }).sort().map(function(k){ return JSON.stringify(k) + ':' + stable(o[k]); }).join(',') + '}';
+}
+// 物品的效期批次在雲端存成 map（可以對單一批次做 increment）
+function itemToDoc(it){
+  var o = clean(it), m = {};
+  delete o.id;
+  (it.batches || []).forEach(function(b){ if (b.qty > 0) m[b.id] = { pool: b.pool, qty: b.qty, exp: b.exp || null, addedAt: b.addedAt || 0 }; });
+  o.batches = m;
+  return o;
+}
+function docToItem(id, d){
+  var o = clean(d), arr = [], m = d.batches || {};
+  o.id = id;
+  Object.keys(m).forEach(function(k){ var b = m[k]; if (b && b.qty > 0) arr.push({ id: k, pool: b.pool, qty: b.qty, exp: b.exp || null, addedAt: b.addedAt || 0 }); });
+  o.batches = arr;
+  return o;
+}
+function withoutId(x){ var o = clean(x); delete o.id; return o; }
+function canon(col, x){ return stable(col === 'items' ? itemToDoc(x) : withoutId(x)); }
+function memberName(u){ return cloud.house && cloud.house.members && cloud.house.members[u] || (u ? '已離開的成員' : ''); }
+function isOwner(){ return !!(cloud.house && cloud.user && cloud.house.ownerUid === cloud.user.uid); }
+function houseRef(){ return cloud.fs.collection('households').doc(cloud.hid); }
+function colRef(c){ return houseRef().collection(c); }
+function newCode(){ var s = ''; for (var i = 0; i < 6; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]; return s; }
+
+// 錯誤訊息：中文說明＋原始代碼（截圖回報時一眼看出原因）
+function errText(e){
+  var c = (e && (e.code || e.name)) || '', m = {
+    'auth/invalid-email': '電子郵件格式不對',
+    'auth/missing-email': '請輸入電子郵件',
+    'auth/missing-password': '請輸入密碼',
+    'auth/weak-password': '密碼至少要 6 個字',
+    'auth/email-already-in-use': '這個電子郵件已經註冊過了，請直接登入',
+    'auth/invalid-credential': '電子郵件或密碼不對',
+    'auth/invalid-login-credentials': '電子郵件或密碼不對',
+    'auth/wrong-password': '電子郵件或密碼不對',
+    'auth/user-not-found': '電子郵件或密碼不對',
+    'auth/too-many-requests': '嘗試太多次了，請稍後再試',
+    'auth/network-request-failed': '連不上網路，請檢查連線',
+    'permission-denied': '沒有權限',
+    'unavailable': '連不上伺服器，請檢查網路'
+  };
+  return (m[c] || (e && e.message) || '發生錯誤') + (c ? '（' + c + '）' : '');
+}
+
+function loadScript(src){
+  return new Promise(function(res, rej){
+    var s = document.createElement('script');
+    s.src = src; s.onload = res;
+    s.onerror = function(){ rej(new Error('載入失敗：' + src)); };
+    document.head.appendChild(s);
+  });
+}
+function cloudInit(){
+  var base = 'vendor/firebase/firebase-';
+  return loadScript(base + 'app-compat.js').then(function(){
+    return Promise.all([loadScript(base + 'auth-compat.js'), loadScript(base + 'firestore-compat.js')]);
+  }).then(function(){
+    var cfg = EMU ? { apiKey: 'demo-key', authDomain: 'demo-pantry.firebaseapp.com', projectId: 'demo-pantry', appId: 'demo' } : FIREBASE_CONFIG;
+    firebase.initializeApp(cfg);
+    cloud.auth = firebase.auth();
+    cloud.auth.languageCode = 'zh-TW';
+    cloud.fs = firebase.firestore();
+    if (EMU){ cloud.auth.useEmulator('http://127.0.0.1:9099', { disableWarnings: true }); cloud.fs.useEmulator('127.0.0.1', 8080); }
+    // 離線也能用：資料快取在這支手機，連上網路再同步
+    return cloud.fs.enablePersistence({ synchronizeTabs: true }).catch(function(){});
+  }).then(function(){ cloud.auth.onAuthStateChanged(onAuth); });
+}
+
+function stopHouse(){
+  cloud.unsubs.forEach(function(f){ try { f(); } catch (e) {} });
+  cloud.unsubs = []; cloud.ready = false; cloud.hid = null; cloud.house = null;
+  cloud.cache = {}; cloud.loaded = {}; cloud.synced = {}; cloud.known = {};
+}
+function setGate(g, notice){ cloud.gate = g; if (notice !== undefined) cloud.notice = notice; cloud.err = ''; render(); }
+
+function onAuth(user){
+  stopHouse();
+  cloud.user = user; cloud.profile = null;
+  if (!user){ db = freshDb(); setGate('login'); return; }
+  setGate('loading');
+  var ref = cloud.fs.collection('users').doc(user.uid);
+  ref.get().then(function(snap){
+    var p = snap.exists ? snap.data() : null;
+    if (!p){ p = { name: user.displayName || (user.email || '').split('@')[0], hid: null }; return ref.set(p).then(function(){ return p; }); }
+    return p;
+  }).then(function(p){
+    cloud.profile = p;
+    if (p.hid) startHouse(p.hid); else setGate('household');
+  }).catch(function(e){ cloud.gate = 'error'; cloud.err = errText(e); render(); });
+}
+
+function startHouse(hid){
+  stopHouse();
+  cloud.hid = hid;
+  setGate('data');
+  COLS.forEach(function(c){ cloud.cache[c] = {}; cloud.synced[c] = {}; });
+  var first = true;
+  cloud.unsubs.push(houseRef().onSnapshot(function(snap){
+    var d = snap.exists ? snap.data() : null;
+    if (!d || !d.members || !d.members[cloud.user.uid]){ kickedOut(d); return; }
+    cloud.house = d;
+    if (first){ first = false; listenCols(); }
+    onData();
+  }, function(e){ if (e && e.code === 'permission-denied') kickedOut(cloud.house); else { cloud.gate = 'error'; cloud.err = errText(e); render(); } }));
+}
+function listenCols(){
+  COLS.forEach(function(c){
+    cloud.unsubs.push(colRef(c).onSnapshot(function(snap){
+      snap.docChanges().forEach(function(ch){
+        if (ch.type === 'removed') delete cloud.cache[c][ch.doc.id];
+        else cloud.cache[c][ch.doc.id] = ch.doc.data();
+      });
+      cloud.loaded[c] = true;
+      onData();
+    }, function(e){ showToast('同步失敗：' + errText(e)); }));
+  });
+}
+function kickedOut(d){
+  var name = d && d.name || '';
+  stopHouse();
+  db = freshDb();
+  cloud.profile.hid = null;
+  cloud.fs.collection('users').doc(cloud.user.uid).set({ name: cloud.profile.name, hid: null }).catch(function(){});
+  setGate('household', name ? '你已經不在「' + name + '」這個家庭了。' : '找不到原本的家庭，請重新建立或加入。');
+}
+
+// 同一個物件更新內容（面板、表單手上拿的物件不會變成舊的）
+function mergeList(oldList, newList){
+  var byId = {};
+  (oldList || []).forEach(function(o){ byId[o.id] = o; });
+  return newList.map(function(n){
+    var o = byId[n.id];
+    if (!o) return n;
+    Object.keys(o).forEach(function(k){ if (!(k in n)) delete o[k]; });
+    Object.keys(n).forEach(function(k){ o[k] = n[k]; });
+    return o;
+  });
+}
+function onData(){
+  if (!cloud.house || !COLS.every(function(c){ return cloud.loaded[c]; })) return;
+  var d = { version: 2, settings: clean(cloud.house.settings || {}) };
+  COLS.forEach(function(c){
+    var m = cloud.cache[c];
+    d[c] = Object.keys(m).map(function(id){ return c === 'items' ? docToItem(id, m[id]) : Object.assign(clean(m[id]), { id: id }); });
+    cloud.synced[c] = {};
+    if (c === 'items') cloud.known = {};
+    d[c].forEach(function(x){
+      cloud.synced[c][x.id] = c === 'logs' ? 1 : canon(c, x);
+      if (c === 'items') cloud.known[x.id] = Object.keys(m[x.id].batches || {}).reduce(function(s, k){ s[k] = 1; return s; }, {});
+    });
+  });
+  cloud.synced.settings = stable(d.settings);
+  d = normalizeDb(d);
+  if (db && cloud.ready){
+    COLS.forEach(function(c){ db[c] = mergeList(db[c], d[c]); });
+    Object.keys(db.settings).forEach(function(k){ delete db.settings[k]; });
+    Object.assign(db.settings, d.settings);
+  } else db = d;
+  if (!cloud.ready){
+    cloud.ready = true;
+    cloud.gate = null;
+    render();
+    if (!tourSeen()) openTour();
+  } else scheduleRender();
+}
+
+// 遠端更新：正在輸入、開著面板或新手介紹時先不重畫
+function renderBlocked(){
+  var r = route().name, a = document.activeElement, v = document.getElementById('view');
+  return !document.getElementById('sheet').hidden || !!document.getElementById('tour') || r === 'new' || r === 'edit'
+    || (a && v.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName));
+}
+function scheduleRender(){ if (renderBlocked()) cloud.pendingRender = true; else { cloud.pendingRender = false; render(); } }
+function flushRender(){ if (CLOUD && cloud.pendingRender) setTimeout(scheduleRender, 50); }
+
+function commitOps(ops){
+  for (var i = 0; i < ops.length; i += 400){
+    var batch = cloud.fs.batch();
+    ops.slice(i, i + 400).forEach(function(op){ op(batch); });
+    batch.commit().catch(function(e){ showToast('同步失敗：' + errText(e), null, 6000); });
+  }
+}
+// 一般修改：跟上次同步的內容比對，只寫有變的
+function cloudPersist(){
+  if (!cloud.ready || !db) return;
+  var ops = [];
+  COLS.forEach(function(c){
+    var seen = {}, syn = cloud.synced[c];
+    db[c].forEach(function(x){
+      seen[x.id] = 1;
+      if (c === 'logs'){ if (!syn[x.id]){ var lg = withoutId(x); ops.push(function(b){ b.set(colRef('logs').doc(x.id), lg); }); syn[x.id] = 1; } return; }
+      var s = canon(c, x);
+      if (syn[x.id] !== s){
+        var data = c === 'items' ? itemToDoc(x) : withoutId(x);
+        ops.push(function(b){ b.set(colRef(c).doc(x.id), data); });
+        syn[x.id] = s;
+        if (c === 'items') cloud.known[x.id] = (x.batches || []).reduce(function(m, bt){ m[bt.id] = 1; return m; }, {});
+      }
+    });
+    Object.keys(syn).forEach(function(id){ if (!seen[id]){ ops.push(function(b){ b.delete(colRef(c).doc(id)); }); delete syn[id]; } });
+  });
+  var st = stable(db.settings);
+  if (st !== cloud.synced.settings){ var sv = clean(db.settings); ops.push(function(b){ b.update(houseRef(), { settings: sv }); }); cloud.synced.settings = st; }
+  if (ops.length) commitOps(ops);
+}
+// 數量變動（含復原）：用 increment，兩個人同時按也會正確相加
+function cloudDelta(it, log, sign){
+  var F = firebase.firestore.FieldValue, P = firebase.firestore.FieldPath;
+  var args = ['updatedAt', it.updatedAt];
+  if (log.dQty) args.push('quantity', F.increment(sign * log.dQty));
+  if (log.dInUse) args.push('inUse', F.increment(sign * log.dInUse));
+  if (log.dSpare) args.push('spare', F.increment(sign * log.dSpare));
+  var agg = {}, known = cloud.known[it.id] || (cloud.known[it.id] = {});
+  (log.bch || []).forEach(function(c){ (agg[c.id] = agg[c.id] || { c: c, d: 0 }).d += c.d; });
+  Object.keys(agg).forEach(function(id){
+    var a = agg[id], d = sign * a.d;
+    if (!d) return;
+    if (known[id]) args.push(new P('batches', id, 'qty'), F.increment(d));
+    else { args.push(new P('batches', id), { pool: a.c.pool, exp: a.c.exp || null, addedAt: a.c.addedAt || now(), qty: d }); known[id] = 1; }
+  });
+  if (log.patch) Object.keys(log.patch).forEach(function(k){ var v = log.patch[k][sign > 0 ? 1 : 0]; args.push(k, v === undefined ? null : v); });
+  var ref = colRef('items').doc(it.id), lref = colRef('logs').doc(log.id), lg = withoutId(log);
+  commitOps([function(b){
+    b.update.apply(b, [ref].concat(args));
+    if (sign > 0) b.set(lref, lg); else b.delete(lref);
+  }]);
+  cloud.synced.items[it.id] = canon('items', it);
+  if (sign > 0) cloud.synced.logs[log.id] = 1; else delete cloud.synced.logs[log.id];
+}
+
+/* ---------- 帳號與家庭 ---------- */
+function gateBusy(on){ document.querySelectorAll('#gate button').forEach(function(b){ b.disabled = on; }); }
+function gateFail(e){ gateBusy(false); var el = document.getElementById('gate-err'); if (el){ el.textContent = typeof e === 'string' ? e : errText(e); el.hidden = false; } }
+function doLogin(email, pw){
+  gateBusy(true);
+  cloud.auth.signInWithEmailAndPassword(email, pw).catch(gateFail);
+}
+function doSignup(name, email, pw){
+  if (!name) return gateFail('請輸入暱稱（家人會看到這個名字）');
+  gateBusy(true);
+  cloud.auth.createUserWithEmailAndPassword(email, pw).then(function(cred){
+    return cred.user.updateProfile({ displayName: name }).then(function(){
+      return cloud.fs.collection('users').doc(cred.user.uid).set({ name: name, hid: null });
+    });
+  }).catch(gateFail);
+}
+function doReset(email){
+  if (!email) return gateFail('請先在上面輸入你的電子郵件');
+  gateBusy(true);
+  cloud.auth.sendPasswordResetEmail(email).then(function(){
+    gateBusy(false);
+    cloud.notice = '已寄出重設密碼信到 ' + email + '。沒收到的話，請看看垃圾郵件。';
+    setGate('login');
+  }).catch(gateFail);
+}
+function myName(){ return cloud.profile && cloud.profile.name || '我'; }
+function inviteDoc(code, hid){
+  return { hid: hid, createdBy: cloud.user.uid, createdAt: firebase.firestore.Timestamp.now(), expiresAt: firebase.firestore.Timestamp.fromMillis(now() + INVITE_DAYS * DAY) };
+}
+function doCreateHouse(name){
+  name = name || myName() + '的家';
+  gateBusy(true);
+  var u = cloud.user.uid, hid = 'h_' + uid().replace(/[^a-z0-9]/gi, ''), code = newCode(), fs = cloud.fs;
+  var members = {}; members[u] = myName();
+  var fresh = freshDb();
+  var href = fs.collection('households').doc(hid);
+  href.set({ name: name, ownerUid: u, members: members, islandUid: null, settings: fresh.settings, inviteCode: code, inviteExpiresAt: now() + INVITE_DAYS * DAY, createdAt: now() })
+    .then(function(){
+      var b = fs.batch();
+      b.set(fs.collection('invites').doc(code), inviteDoc(code, hid));
+      fresh.categories.forEach(function(c){ b.set(href.collection('categories').doc(c.id), withoutId(c)); });
+      return b.commit();
+    })
+    .then(function(){ cloud.profile.hid = hid; return fs.collection('users').doc(u).set({ name: myName(), hid: hid }); })
+    .then(function(){ gateBusy(false); startHouse(hid); })
+    .catch(gateFail);
+}
+function doJoin(code){
+  code = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length !== 6) return gateFail('邀請碼是 6 個英文或數字');
+  gateBusy(true);
+  var fs = cloud.fs, u = cloud.user.uid;
+  fs.collection('invites').doc(code).get().then(function(snap){
+    if (!snap.exists) throw '找不到這個邀請碼，請確認有沒有打錯';
+    var inv = snap.data();
+    if (inv.expiresAt.toMillis() < now()) throw '這個邀請碼已經過期了，請家人在「設定 → 家庭」換一組新的';
+    var upd = { lastJoinCode: code };
+    upd['members.' + u] = myName();
+    return fs.collection('households').doc(inv.hid).update(upd).then(function(){ return inv.hid; });
+  }).then(function(hid){
+    cloud.profile.hid = hid;
+    return fs.collection('users').doc(u).set({ name: myName(), hid: hid }).then(function(){ gateBusy(false); startHouse(hid); });
+  }).catch(gateFail);
+}
+function doNewInvite(){
+  var code = newCode(), old = cloud.house.inviteCode, fs = cloud.fs;
+  fs.collection('invites').doc(code).set(inviteDoc(code, cloud.hid))
+    .then(function(){ return houseRef().update({ inviteCode: code, inviteExpiresAt: now() + INVITE_DAYS * DAY }); })
+    .then(function(){ if (old) fs.collection('invites').doc(old).delete().catch(function(){}); showToast('已換成新的邀請碼 ' + code + '，舊的不能再用', null, 3500); })
+    .catch(function(e){ showToast('換邀請碼失敗：' + errText(e)); });
+}
+function shareInvite(){
+  var h = cloud.house, url = location.origin + location.pathname;
+  var text = '一起用「我家的小倉庫」管理「' + h.name + '」的庫存：\n1. 打開 ' + url + '\n2. 建立帳號\n3. 選「用邀請碼加入」，輸入 ' + h.inviteCode + '\n（' + fmtT(h.inviteExpiresAt) + ' 前有效）';
+  if (navigator.share) navigator.share({ text: text }).catch(function(e){ if (e && e.name !== 'AbortError') copyText(text); });
+  else copyText(text);
+}
+function doRename(name){
+  if (!name) return;
+  var upd = {}; upd['members.' + cloud.user.uid] = name;
+  cloud.profile.name = name;
+  Promise.all([houseRef().update(upd), cloud.fs.collection('users').doc(cloud.user.uid).set({ name: name, hid: cloud.hid }), cloud.user.updateProfile({ displayName: name })])
+    .then(function(){ showToast('暱稱改成「' + name + '」', null, 2500); })
+    .catch(function(e){ showToast('改暱稱失敗：' + errText(e)); });
+}
+function doHouseName(name){
+  if (!name || name === cloud.house.name) return;
+  houseRef().update({ name: name }).then(function(){ showToast('家庭名稱改成「' + name + '」', null, 2500); }).catch(function(e){ showToast('改名稱失敗：' + errText(e)); });
+}
+function doRemoveMember(u){
+  var m = clean(cloud.house.members), nm = m[u];
+  delete m[u];
+  houseRef().update({ members: m }).then(function(){ showToast('已將「' + nm + '」移出家庭', null, 3000); }).catch(function(e){ showToast('移除失敗：' + errText(e)); });
+}
+function doLeave(){
+  var m = clean(cloud.house.members), name = cloud.house.name;
+  delete m[cloud.user.uid];
+  houseRef().update({ members: m }).then(function(){
+    stopHouse(); cloud.profile.hid = null;
+    return cloud.fs.collection('users').doc(cloud.user.uid).set({ name: myName(), hid: null });
+  }).then(function(){ db = freshDb(); setGate('household', '已離開「' + name + '」。'); })
+    .catch(function(e){ showToast('離開失敗：' + errText(e)); });
+}
+// 登出前先確認變更都上傳了，避免「明明改過卻不見」
+function doLogout(){
+  var t = new Promise(function(res){ setTimeout(function(){ res('timeout'); }, 4000); });
+  Promise.race([cloud.fs.waitForPendingWrites().then(function(){ return 'ok'; }), t]).then(function(r){
+    function out(){ hideToast(); stopHouse(); cloud.auth.signOut(); }
+    if (r === 'ok') out();
+    else openConfirm({ title: '還有變更沒上傳', icon: 'alert', danger: true, okText: '仍要登出',
+      text: '可能是現在沒有網路。現在登出，這支手機上還沒上傳的變更會不見。建議連上網路後再登出。' }, out);
+  });
+}
+function localBackupInfo(){
+  try { var d = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); return d && Array.isArray(d.items) && d.items.length ? d : null; } catch (e) { return null; }
+}
+
+/* ---------- 登入畫面 ---------- */
+function renderGate(){
+  var g = cloud.gate, h = '<div id="gate" class="gate"><div class="gate-head">' + artSvg('box', 96) + '<h1>我家的小倉庫</h1></div>';
+  var notice = cloud.notice ? '<div class="gate-notice">' + esc(cloud.notice) + '</div>' : '';
+  var err = '<p class="err" id="gate-err"' + (cloud.err ? '' : ' hidden') + '>' + esc(cloud.err) + '</p>';
+  if (g === 'loading' || g === 'data') return h + '<p class="hint" style="text-align:center">' + (g === 'data' ? '正在載入家裡的庫存…' : '載入中…') + '</p></div>';
+  if (g === 'error') return h + '<div class="panel"><p class="err">' + esc(cloud.err) + '</p><button class="btn block" data-gate="reload">' + ic('undo') + '重新整理</button></div></div>';
+  if (g === 'login' || g === 'signup'){
+    var su = g === 'signup';
+    h += notice + '<form class="panel form" id="gate-form" novalidate><h2>' + ic(su ? 'plus' : 'home') + (su ? '建立帳號' : '登入') + '</h2>' +
+      (su ? '<label class="field"><span>暱稱（家人看到的名字）</span><input class="input" id="g-name" maxlength="12" autocomplete="nickname" placeholder="例如：小明"></label>' : '') +
+      '<label class="field"><span>電子郵件</span><input class="input" id="g-email" type="email" inputmode="email" autocomplete="email" autocapitalize="off"></label>' +
+      '<label class="field"><span>密碼' + (su ? '（至少 6 個字）' : '') + '</span><input class="input" id="g-pw" type="password" autocomplete="' + (su ? 'new-password' : 'current-password') + '"></label>' +
+      err + '<button type="submit" class="btn primary block">' + ic('check') + (su ? '建立帳號' : '登入') + '</button>' +
+      (su ? '' : '<button type="button" class="link-btn" data-gate="reset" style="display:block;margin:10px auto 0">忘記密碼？</button>') + '</form>' +
+      '<button class="btn ghost block" data-gate="' + (su ? 'login' : 'signup') + '">' + (su ? '已經有帳號了？登入' : '第一次用？建立帳號') + '</button>';
+    var lb = localBackupInfo();
+    if (lb) h += '<p class="hint" style="text-align:center;margin-top:16px">這支手機上還有單機版的資料（' + lb.items.length + ' 項）<br><button class="link-btn" data-gate="export-local">' + ic('download', 'ic-sm') + ' 匯出成備份檔</button></p>';
+    return h + '</div>';
+  }
+  if (g === 'household'){
+    return h + notice + '<p class="hint" style="text-align:center">嗨，' + esc(myName()) + '！要建立新家庭，還是加入家人的家庭？</p>' +
+      '<form class="panel form" id="gate-create" novalidate><h2>' + ic('home') + '建立新家庭</h2><label class="field"><span>家庭名稱</span><input class="input" id="g-hname" maxlength="16" value="' + esc(myName() + '的家') + '"></label>' +
+      '<button type="submit" class="btn primary block">' + ic('plus') + '建立</button></form>' +
+      '<form class="panel form" id="gate-join" novalidate><h2>' + ic('share') + '用邀請碼加入</h2><label class="field"><span>邀請碼（6 碼，家人在「設定 → 家庭」看得到）</span><input class="input code-input" id="g-code" maxlength="6" autocapitalize="characters" autocomplete="off" placeholder="K7P2QX"></label>' +
+      '<button type="submit" class="btn primary block">' + ic('check') + '加入</button></form>' + err +
+      '<button class="link-btn" data-gate="logout" style="display:block;margin:6px auto">登出（' + esc(cloud.user && cloud.user.email || '') + '）</button></div>';
+  }
+  return h + '</div>';
+}
+function mountGate(){
+  var root = document.getElementById('gate'); if (!root) return;
+  var val = function(id){ var el = root.querySelector('#' + id); return el ? el.value.trim() : ''; };
+  var f = root.querySelector('#gate-form');
+  if (f) f.onsubmit = function(e){
+    e.preventDefault();
+    if (cloud.gate === 'signup') doSignup(val('g-name'), val('g-email'), root.querySelector('#g-pw').value);
+    else doLogin(val('g-email'), root.querySelector('#g-pw').value);
+  };
+  var fc = root.querySelector('#gate-create'); if (fc) fc.onsubmit = function(e){ e.preventDefault(); doCreateHouse(val('g-hname')); };
+  var fj = root.querySelector('#gate-join'); if (fj) fj.onsubmit = function(e){ e.preventDefault(); doJoin(val('g-code')); };
+  root.querySelectorAll('[data-gate]').forEach(function(b){
+    b.onclick = function(){
+      var a = b.dataset.gate;
+      if (a === 'login' || a === 'signup'){ cloud.notice = ''; setGate(a); }
+      else if (a === 'reset') doReset(val('g-email'));
+      else if (a === 'logout'){ stopHouse(); cloud.auth.signOut(); }
+      else if (a === 'reload') location.reload();
+      else if (a === 'export-local'){ var d = localBackupInfo(); if (d) exportData(d, 'pantry-local'); }
+    };
+  });
+}
+
+/* ---------- 設定頁：家庭 ---------- */
+function familyPanel(){
+  var h = cloud.house, me = cloud.user.uid, owner = isOwner();
+  var left = h.inviteExpiresAt ? daysUntil(h.inviteExpiresAt) : -1;
+  var html = '<section class="panel"><h2>' + ic('home') + '家庭</h2>' +
+    '<div class="field" style="margin-bottom:12px"><span class="flabel">家庭名稱</span><div class="row2"><input class="input" id="s-hname" maxlength="16" value="' + esc(h.name) + '"><button class="btn sm" data-act="house-name">儲存</button></div></div>' +
+    '<span class="flabel">成員</span>' +
+    Object.keys(h.members).map(function(u){
+      return '<div class="set-row"><span class="h-ic">' + ic('home', 'ic-sm') + '</span><div class="grow">' + esc(h.members[u]) + (u === me ? '（你）' : '') + '<small>' + (u === h.ownerUid ? '建立者' : '成員') + '</small></div>' +
+        (owner && u !== me ? '<button class="btn sm" data-act="member-remove" data-id="' + esc(u) + '">移出</button>' : '') + '</div>';
+    }).join('') +
+    '<div class="invite-box"><span class="flabel">邀請碼（家人註冊後輸入，就會加入這個家庭）</span><div class="code-big">' + esc(h.inviteCode || '------') + '</div>' +
+    '<small>' + (left >= 0 ? fmtT(h.inviteExpiresAt) + ' 前有效 · 剩 ' + left + ' 天' : '已過期，請換一組新的') + '</small>' +
+    '<div class="grid2" style="margin-top:10px"><button class="btn sm" data-act="invite-share">' + ic('share', 'ic-sm') + '分享邀請碼</button><button class="btn sm" data-act="invite-new">' + ic('swap', 'ic-sm') + '換一組新的</button></div></div>' +
+    '<div class="field" style="margin:14px 0 0"><span class="flabel">我的暱稱</span><div class="row2"><input class="input" id="s-myname" maxlength="12" value="' + esc(myName()) + '"><button class="btn sm" data-act="my-name">儲存</button></div></div>' +
+    '<div class="grid2" style="margin-top:14px">' + (owner ? '' : '<button class="btn sm danger" data-act="leave">離開這個家庭</button>') +
+    '<button class="btn sm" data-act="logout">登出</button></div>' +
+    '<p class="hint" style="margin:10px 0 0">登入帳號：' + esc(cloud.user.email || '') + '</p></section>';
+  return html;
+}
 
 function getItem(id){ for (var i = 0; i < db.items.length; i++) if (db.items[i].id === id) return db.items[i]; return null; }
 function getCat(id){ for (var i = 0; i < db.categories.length; i++) if (db.categories[i].id === id) return db.categories[i]; return null; }
@@ -726,14 +1183,14 @@ function applyChange(it, action, d, extra, t){
   var log = {
     id: uid(), itemId: it.id, at: now(), mode: it.mode, action: action,
     dQty: d.dQty || 0, dInUse: d.dInUse || 0, dSpare: d.dSpare || 0,
-    before: before, after: snap(it), by: null,
+    before: before, after: snap(it), by: CLOUD && cloud.user ? cloud.user.uid : null,
     emBefore: poolSum(it, 'emergency') - emDelta, emAfter: poolSum(it, 'emergency')
   };
   if (t.bch.length) log.bch = t.bch;
   if (Object.keys(t.patch).length) log.patch = t.patch;
   if (extra) for (var k in extra) log[k] = extra[k];
   db.logs.push(log);
-  persist();
+  if (CLOUD) cloudDelta(it, log, 1); else persist();
   return log;
 }
 
@@ -835,7 +1292,7 @@ function undoLast(u){
   if (log.patch) for (var k in log.patch) it[k] = log.patch[k][0];
   it.updatedAt = now();
   db.logs.splice(idx, 1);
-  persist();
+  if (CLOUD) cloudDelta(it, log, -1); else persist();
   render();
   showToast('已復原：' + it.name, null, 2500);
 }
@@ -995,7 +1452,7 @@ function openSheet(html, mount){
 function closeSheet(){
   var wrap = document.getElementById('sheet');
   wrap.classList.remove('show');
-  setTimeout(function(){ if (!wrap.classList.contains('show')){ wrap.hidden = true; document.getElementById('sheet-body').innerHTML = ''; } }, 230);
+  setTimeout(function(){ if (!wrap.classList.contains('show')){ wrap.hidden = true; document.getElementById('sheet-body').innerHTML = ''; flushRender(); } }, 230);
 }
 function openConfirm(o, onOk){
   openSheet('<h2>' + (o.icon ? ic(o.icon) : '') + esc(o.title) + '</h2><p class="sub">' + o.text + '</p>' +
@@ -1307,6 +1764,10 @@ window.addEventListener('hashchange', function(){ ui.histShow = 30; render(); do
 
 function render(){
   var r = route(), v = document.getElementById('view');
+  var bar = document.querySelector('.tabbar');
+  if (CLOUD && cloud.gate){ bar.style.display = 'none'; v.innerHTML = renderGate(); mountGate(); return; }
+  bar.style.display = '';
+  cloud.pendingRender = false;
   var html;
   if (r.name === 'buy') html = renderBuy();
   else if (r.name === 'settings') html = renderSettings();
@@ -1613,7 +2074,7 @@ function finishCheck(){
   var list = activeItems().filter(hasEm), done = list.filter(function(it){ return ui.checked[it.id]; }).length;
   function fin(){
     db.settings.lastCheckAt = now();
-    db.checks.push({ at: now(), total: list.length, ok: done });
+    db.checks.push({ id: uid(), at: now(), total: list.length, ok: done });
     persist(); ui.checked = {};
     go('#/emergency');
     showToast('檢查完成，下次是 ' + fmtT(addMonths(now(), db.settings.checkMonths)), null, 3500);
@@ -1758,7 +2219,7 @@ function renderDetail(id){
   html += '<section class="panel"><h2>' + ic('list') + '歷史紀錄 · ' + logs.length + ' 筆</h2><ul class="hist">' +
     logs.slice(0, ui.histShow).map(function(l){
       var info = ACTION_INFO[l.action] || { icon: 'list' };
-      return '<li class="h-row"><span class="h-ic">' + ic(info.icon, 'ic-sm') + '</span><div class="h-main"><b>' + esc(logLabel(l, it.unit)) + '</b><small>' + fmtDateTime(l.at) + '</small></div>' +
+      return '<li class="h-row"><span class="h-ic">' + ic(info.icon, 'ic-sm') + '</span><div class="h-main"><b>' + esc(logLabel(l, it.unit)) + '</b><small>' + fmtDateTime(l.at) + (CLOUD && l.by ? ' · ' + esc(memberName(l.by)) : '') + '</small></div>' +
         '<span class="h-after">' + esc(logAfter(l, it)) + '</span></li>';
     }).join('') + '</ul>' +
     (logs.length > ui.histShow ? '<button class="btn block ghost" data-act="more" style="margin-top:8px">顯示更多</button>' : '') + '</section>';
@@ -1963,7 +2424,7 @@ function mountForm(editId){
     }
     if (em) groupExps(epEm.values()).forEach(function(g){ bAdd(t, 'emergency', g.qty, g.exp); });
     db.items.push(n);
-    db.logs.push({ id: uid(), itemId: n.id, at: n.createdAt, mode: m, action: 'create', dQty: 0, dInUse: 0, dSpare: 0, before: snap(n), after: snap(n), by: null, daily: daily, emBefore: poolSum(n, 'emergency'), emAfter: poolSum(n, 'emergency') });
+    db.logs.push({ id: uid(), itemId: n.id, at: n.createdAt, mode: m, action: 'create', dQty: 0, dInUse: 0, dSpare: 0, before: snap(n), after: snap(n), by: CLOUD && cloud.user ? cloud.user.uid : null, daily: daily, emBefore: poolSum(n, 'emergency'), emAfter: poolSum(n, 'emergency') });
     persist();
     ui.filter = null;
     var msg = '已新增「' + n.name + '」' + (isBuy(n) ? '，目前在紅線以下，已加入待買清單' : emBuy(n) ? '，緊急備品不足，已加入待買清單' : '');
@@ -1984,6 +2445,7 @@ function mountForm(editId){
 function renderSettings(){
   var cats = sortedCats(), s = db.settings;
   var html = '<header class="sub-head"><h1>設定</h1><span class="ver">' + APP_VERSION + '</span></header>';
+  if (CLOUD && cloud.house) html += familyPanel();
   html += '<section class="panel"><div class="set-row" style="padding:0"><span class="h-ic">' + ic('book', 'ic-sm') + '</span><div class="grow">使用說明<small>7 張圖卡介紹怎麼用</small></div>' +
     '<button class="btn sm" data-act="tour">再看一次</button></div></section>';
   html += '<section class="panel"><h2>' + ic('list') + '分類</h2>' +
@@ -2012,7 +2474,7 @@ function renderSettings(){
   }
 
   html += '<section class="panel"><h2>' + ic('download') + '資料備份</h2>' +
-    '<p class="hint" style="margin:0 0 10px">目前資料只存在這支手機的瀏覽器裡。換手機或清除瀏覽器資料前，請先匯出備份。</p>' +
+    '<p class="hint" style="margin:0 0 10px">' + (CLOUD ? '資料存在雲端，家人共用。匯出備份可以留一份在這支手機；匯入會取代整個家庭的資料。' : '目前資料只存在這支手機的瀏覽器裡。換手機或清除瀏覽器資料前，請先匯出備份。') + '</p>' +
     '<div class="grid2"><button class="btn" data-act="export">' + ic('download') + '匯出備份</button>' +
     '<button class="btn" data-act="import">' + ic('upload') + '匯入備份</button></div>' +
     '<input type="file" id="import-file" accept="application/json,.json" hidden></section>';
@@ -2087,10 +2549,10 @@ function moveCat(id, dir){
   cats.forEach(function(c, k){ c.order = k; });
   persist(); render();
 }
-function exportData(){
+function exportData(data, prefix){
   var d = new Date();
-  var name = 'pantry-backup-' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '.json';
-  var blob = new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' });
+  var name = (prefix || 'pantry-backup') + '-' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '.json';
+  var blob = new Blob([JSON.stringify(data || db, null, 1)], { type: 'application/json' });
   var a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
@@ -2104,7 +2566,7 @@ function importData(file){
     try { data = JSON.parse(reader.result); } catch (e) { showToast('這不是有效的備份檔（' + e.message + '）'); return; }
     if (!data || !Array.isArray(data.items) || !Array.isArray(data.logs) || !Array.isArray(data.categories)){ showToast('備份檔格式不對：缺少 items / logs / categories'); return; }
     openConfirm({ title: '用備份取代目前資料？', icon: 'upload', danger: true, okText: '取代',
-      text: '備份裡有 ' + data.items.length + ' 項物品、' + data.logs.length + ' 筆紀錄。<br>目前手機上的 ' + db.items.length + ' 項物品和所有紀錄會被<b>完全取代</b>，建議先匯出目前的資料。' },
+      text: '備份裡有 ' + data.items.length + ' 項物品、' + data.logs.length + ' 筆紀錄。<br>目前' + (CLOUD ? '家庭裡' : '手機上') + '的 ' + db.items.length + ' 項物品和所有紀錄會被<b>完全取代</b>' + (CLOUD ? '，家人也會看到' : '') + '，建議先匯出目前的資料。' },
       function(){ hideToast(); db = normalizeDb(data); persist(); ui.cat = null; ui.filter = null; go('#/'); showToast('已匯入備份', null, 2500); });
   };
   reader.readAsText(file);
@@ -2154,6 +2616,19 @@ document.addEventListener('click', function(e){
       case 'cat-up': moveCat(id, -1); break;
       case 'cat-down': moveCat(id, 1); break;
       case 'export': exportData(); break;
+      case 'house-name': doHouseName(document.getElementById('s-hname').value.trim()); break;
+      case 'my-name': doRename(document.getElementById('s-myname').value.trim()); break;
+      case 'invite-share': shareInvite(); break;
+      case 'invite-new':
+        openConfirm({ title: '換一組新的邀請碼？', icon: 'swap', okText: '換新的', text: '舊的邀請碼會立刻失效。已經加入的家人不受影響。' }, doNewInvite);
+        break;
+      case 'member-remove':
+        openConfirm({ title: '把「' + memberName(id) + '」移出家庭？', icon: 'alert', danger: true, okText: '移出', text: '對方會立刻看不到這個家庭的資料。之後要回來，可以再用邀請碼加入。' }, function(){ doRemoveMember(id); });
+        break;
+      case 'leave':
+        openConfirm({ title: '離開「' + cloud.house.name + '」？', icon: 'alert', danger: true, okText: '離開', text: '離開後你會看不到這個家庭的資料，家庭本身和其他人的資料不受影響。之後可以再用邀請碼加入。' }, doLeave);
+        break;
+      case 'logout': doLogout(); break;
       case 'import': var fi = document.getElementById('import-file'); fi.value = ''; fi.onchange = function(){ if (fi.files[0]) importData(fi.files[0]); }; fi.click(); break;
     }
     return;
@@ -2234,18 +2709,25 @@ function closeTour(){
   markTourSeen();
   var el = document.getElementById('tour'); if (!el) return;
   el.classList.remove('show');
-  setTimeout(function(){ if (el.parentNode) el.parentNode.removeChild(el); }, 200);
+  setTimeout(function(){ if (el.parentNode) el.parentNode.removeChild(el); flushRender(); }, 200);
 }
 
 /* ================= 啟動 ================= */
 document.querySelectorAll('[data-ic]').forEach(function(el){ el.innerHTML = ic(el.dataset.ic); });
 var storageOk = adapter.available();
-var loaded = adapter.load();
-var needSave = !loaded || loaded.version !== 2;
-db = normalizeDb(loaded);
-if (needSave) persist();
-render();
-if (!tourSeen()) openTour();
+if (CLOUD){
+  db = freshDb();
+  render();
+  cloudInit().catch(function(e){ cloud.gate = 'error'; cloud.err = errText(e); render(); });
+  document.getElementById('view').addEventListener('focusout', function(){ setTimeout(flushRender, 0); });
+} else {
+  var loaded = adapter.load();
+  var needSave = !loaded || loaded.version !== 2;
+  db = normalizeDb(loaded);
+  if (needSave) persist();
+  render();
+  if (!tourSeen()) openTour();
+}
 if ('serviceWorker' in navigator && location.protocol === 'https:'){
   navigator.serviceWorker.register('sw.js').catch(function(){});
 }

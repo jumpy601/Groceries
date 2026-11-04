@@ -2,7 +2,7 @@
 
 家裡庫存追蹤器，給手機瀏覽器用的單檔網頁 app（可以加到主畫面）。
 
-## 功能（v1.7 單機版）
+## 功能（v2.0）
 
 - 首頁依分類分區，每個物品用燈號標示狀態：
   - 🟢 充足：數量 ≥ 紅線 + 2
@@ -41,13 +41,35 @@
   - 新增時可以填開封日期（v1.5）
   - 開封後期限分三種：包裝標示、個人提醒（標明不是包裝建議）、未設定
 
-資料目前存在手機瀏覽器的 localStorage。之後接上 Firebase 讓家人共用時，只需要替換 `index.html` 裡的資料層（`LocalAdapter`）。
+## 單機版與雲端版
+
+- `index.html` 裡的 `FIREBASE_CONFIG` 沒填時是**單機版**，資料存在手機瀏覽器的 localStorage。
+- 填了之後是**雲端版**（v2.0 起）：
+  - 用電子郵件／密碼登入，建立家庭或用 6 碼邀請碼加入
+  - 家人即時同步，歷史紀錄記下是誰按的
+  - 不同家庭的資料互相看不到
+- 建立 Firebase 專案的步驟：`docs/firebase-setup.md`
+- 設計說明：`docs/firebase-plan.md`
+- 安全規則：`firestore.rules`。修改後要重新貼到 Firebase 主控台
+
+## 測試
+
+```
+npm install
+npm test             # 單機模式（Playwright，手機尺寸）
+npm run test:rules   # 安全規則（Firestore 模擬器）
+npm run test:cloud   # 雲端模式：三支手機同步（Auth＋Firestore 模擬器）
+```
 
 ## 檔案
 
 | 檔案 | 用途 |
 |---|---|
 | `index.html` | 整個 app |
+| `vendor/firebase/` | Firebase SDK（雲端版才會載入；`npm run vendor` 更新） |
+| `firestore.rules` | 雲端資料的安全規則 |
+| `tests/` | 自動測試 |
+| `docs/` | 設計、建立步驟、每一版的測試清單 |
 | `manifest.json`、`sw.js` | 加到主畫面、離線使用 |
 | `icon*.png`、`icon.svg` | 圖示 |
 

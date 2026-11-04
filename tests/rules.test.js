@@ -34,6 +34,10 @@ const no = (n, p) => check(n, p, false);
   await ok('二姊建立自己的家庭', sister.doc('households/' + H2).set({ name: '二姊家', ownerUid: 'sister', members: { sister: '二姊' }, islandUid: null, settings: {} }));
   await ok('寫自己的個人資料', me.doc('users/me').set({ name: '小明', hid: H }));
   await no('寫別人的個人資料', me.doc('users/partner').set({ name: 'x', hid: H }));
+  await ok('讀自己的個人資料', me.doc('users/me').get());
+  await ok('讀自己還不存在的個人資料（剛註冊時）', partner.doc('users/partner').get());
+  await no('讀別人的個人資料', me.doc('users/sister').get());
+  await no('個人資料不能夾帶多的欄位', me.doc('users/me').set({ name: '小明', hid: H, admin: true }));
 
   console.log('邀請碼');
   await ok('成員建立邀請碼（7 天）', me.doc('invites/ABC234').set({ hid: H, createdBy: 'me', createdAt: Timestamp.now(), expiresAt: inDays(7) }));
@@ -56,6 +60,7 @@ const no = (n, p) => check(n, p, false);
 
   console.log('成員權限');
   await ok('成員改家庭名稱與設定', partner.doc('households/' + H).update({ name: '我們的家', settings: { warnDays: 20 } }));
+  await ok('成員換一組新的邀請碼（含到期日）', partner.doc('households/' + H).update({ inviteCode: 'NEW234', inviteExpiresAt: Date.now() + 7 * 86400000 }));
   await ok('成員改自己的暱稱', partner.doc('households/' + H).update({ 'members.partner': '美美' }));
   await no('成員不能改別人的暱稱', partner.doc('households/' + H).update({ 'members.me': '亂改' }));
   await no('成員不能移除別人', partner.doc('households/' + H).update({ members: { me: '小明', partner: '美美' } }));
