@@ -354,7 +354,7 @@ button{cursor:pointer;touch-action:manipulation}
 
 <script>
 'use strict';
-var APP_VERSION = 'v2.0';
+var APP_VERSION = 'v2.1';
 var STORE_KEY = 'pantry.v1';
 var DAY = 86400000;
 
@@ -592,10 +592,18 @@ function persist(){ if (CLOUD) cloudPersist(); else adapter.save(db); }
  * - 其他修改（新增、編輯、分類、設定…）用「跟上次同步的內容比對」只寫有變的文件
  * - 遠端更新時，如果正在填表單或開著面板，先不重畫，關掉後再更新
  * 設計見 docs/firebase-plan.md，安全規則見 firestore.rules */
-var FIREBASE_CONFIG = { apiKey: '', authDomain: '', projectId: '', appId: '' };
+// 這段是 Firebase 設計成可以公開的設定（不是密碼）；資料靠 firestore.rules 保護
+var FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyCMcPmbTpNTqGJoouWL5pX8l9u5LGqo3Yo',
+  authDomain: 'groceries-3d18a.firebaseapp.com',
+  projectId: 'groceries-3d18a',
+  storageBucket: 'groceries-3d18a.firebasestorage.app',
+  messagingSenderId: '585650290723',
+  appId: '1:585650290723:web:6ae27378707141d9f2f196'
+};
 var EMU = false;
 try { EMU = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && localStorage.getItem('pantry.emu') === '1'; } catch (e) {}
-var CLOUD = !!FIREBASE_CONFIG.apiKey || EMU;
+var CLOUD = (!!FIREBASE_CONFIG.apiKey && location.protocol !== 'file:') || EMU;
 var cloud = {
   auth: null, fs: null, user: null, profile: null, hid: null, house: null,
   gate: 'loading', err: '', notice: '', ready: false, unsubs: [], pendingRender: false,
@@ -649,6 +657,8 @@ function errText(e){
     'auth/user-not-found': '電子郵件或密碼不對',
     'auth/too-many-requests': '嘗試太多次了，請稍後再試',
     'auth/network-request-failed': '連不上網路，請檢查連線',
+    'auth/unauthorized-domain': '這個網址還沒加進 Firebase 的「已授權網域」',
+    'auth/operation-not-allowed': 'Firebase 還沒開啟「電子郵件/密碼」登入',
     'permission-denied': '沒有權限',
     'unavailable': '連不上伺服器，請檢查網路'
   };
