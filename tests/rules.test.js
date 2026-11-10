@@ -113,6 +113,18 @@ const no = (n, p) => check(n, p, false);
   await no('島不能改「已買到」狀態', island.doc(`households/${H}/menuStatus/2026-W45_egg`).set({ bought: false }));
   await no('二姊讀不到我們的菜單', sister.collection(`households/${H}/menuWeeks`).get());
 
+  console.log('臨時加的待買項目');
+  await ok('成員新增臨時項目', partner.doc(`households/${H}/shopping/s1`).set({ name: '絲瓜', amount: '2 條', status: 'open', createdBy: 'partner' }));
+  await ok('另一個成員打勾已買到', me.doc(`households/${H}/shopping/s1`).update({ status: 'bought', doneBy: 'me' }));
+  await ok('成員刪除臨時項目', me.doc(`households/${H}/shopping/s1`).delete());
+  await me.doc(`households/${H}/shopping/s2`).set({ name: '蔥', status: 'open' });
+  await ok('島可以讀臨時項目', island.collection(`households/${H}/shopping`).get());
+  await no('島不能新增臨時項目', island.doc(`households/${H}/shopping/s3`).set({ name: '島加的' }));
+  await no('島不能修改臨時項目', island.doc(`households/${H}/shopping/s2`).update({ status: 'bought' }));
+  await no('島不能刪除臨時項目', island.doc(`households/${H}/shopping/s2`).delete());
+  await no('二姊讀不到我們的臨時項目', sister.collection(`households/${H}/shopping`).get());
+  await no('二姊不能寫我們的臨時項目', sister.doc(`households/${H}/shopping/s4`).set({ name: 'x' }));
+
   console.log('移除成員');
   await ok('建立者移除伴侶', me.doc('households/' + H).update({ members: { me: '小明' } }));
   await no('被移除後讀不到家庭', partner.doc('households/' + H).get());

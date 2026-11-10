@@ -219,6 +219,21 @@ button{cursor:pointer;touch-action:manipulation}
 .toast button.alt{background:#6B635B;color:#FFFDF9}
 .warn-banner{background:var(--red-bg);color:var(--red);border-radius:16px;padding:10px 14px;font-size:14px;margin:0 0 14px}
 
+/* ---------- 待買清單：臨時加的、不用補（v2.2） ---------- */
+.quick-add{display:flex;gap:8px;margin:0 0 4px}
+.quick-add .input{flex:1;min-width:0}
+.quick-add .qa-amt{flex:0 0 86px}
+.quick-add .btn{flex:0 0 52px;padding:0}
+.tick{width:34px;height:34px;border-radius:50%;border:2px solid #CFC5B8;background:var(--card);flex:0 0 auto;display:flex;align-items:center;justify-content:center;color:#fff;padding:0}
+.tick.on{background:var(--green-dot);border-color:var(--green-dot)}
+.shop-row .amt{color:var(--ink2);font-size:15px}
+.shop-row.done{background:transparent;box-shadow:none;border:1.5px dashed var(--line)}
+.shop-row.done b{text-decoration:line-through;color:var(--muted)}
+.buy-acts{display:flex;flex-direction:column;gap:6px;flex:0 0 auto}
+.snz{margin:20px 0 0}
+.snz summary{cursor:pointer;color:var(--ink2);font-size:15px;padding:8px 4px;display:flex;align-items:center;gap:6px}
+.choice{margin:0 0 10px}
+
 /* ---------- 登入與家庭（v2.0） ---------- */
 .gate{max-width:440px;margin:0 auto;padding-top:12px}
 .gate-head{text-align:center;margin:0 0 14px}
@@ -354,7 +369,7 @@ button{cursor:pointer;touch-action:manipulation}
 
 <script>
 'use strict';
-var APP_VERSION = 'v2.1';
+var APP_VERSION = 'v2.2';
 var STORE_KEY = 'pantry.v1';
 var DAY = 86400000;
 
@@ -539,6 +554,7 @@ function freshDb(){
     items: [],
     logs: [],
     checks: [],
+    shopping: [],
     settings: { warnDays: 30, checkMonths: 6, lastCheckAt: null }
   };
 }
@@ -549,6 +565,10 @@ function normalizeDb(d){
   d.items = Array.isArray(d.items) ? d.items : [];
   d.logs = Array.isArray(d.logs) ? d.logs : [];
   d.checks = (Array.isArray(d.checks) ? d.checks : []).map(function(c){ return c.id ? c : Object.assign({ id: 'k_' + (c.at || uid()) }, c); });
+  d.shopping = (Array.isArray(d.shopping) ? d.shopping : []).filter(function(x){ return x && x.name; }).map(function(x){
+    return { id: x.id || uid(), name: String(x.name), amount: x.amount || '', note: x.note || '', itemId: x.itemId || null,
+      createdBy: x.createdBy || null, createdAt: x.createdAt || now(), status: x.status === 'bought' ? 'bought' : 'open', doneBy: x.doneBy || null, doneAt: x.doneAt || null };
+  });
   var s = d.settings && typeof d.settings === 'object' ? d.settings : {};
   d.settings = { warnDays: Math.max(0, toInt(s.warnDays, 30)), checkMonths: Math.max(1, toInt(s.checkMonths, 6)), lastCheckAt: s.lastCheckAt || null };
   d.items.forEach(function(it){
@@ -561,6 +581,7 @@ function normalizeDb(d){
     it.location = it.location || '';
     it.archived = !!it.archived;
     it.daily = it.daily !== false;
+    it.snoozed = !!it.snoozed;
     var em = it.emergency && typeof it.emergency === 'object' ? it.emergency : {};
     it.emergency = { enabled: !!em.enabled, target: Math.max(0, toInt(em.target, 0)), redLine: Math.max(0, toInt(em.redLine, 0)) };
     if (!it.daily && !it.emergency.enabled) it.daily = true;
@@ -609,7 +630,7 @@ var cloud = {
   gate: 'loading', err: '', notice: '', ready: false, unsubs: [], pendingRender: false,
   cache: {}, loaded: {}, synced: {}, known: {}
 };
-var COLS = ['categories', 'items', 'logs', 'checks'];
+var COLS = ['categories', 'items', 'logs', 'checks', 'shopping'];
 var CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 var INVITE_DAYS = 7;
 
@@ -793,7 +814,11 @@ function renderBlocked(){
   return !document.getElementById('sheet').hidden || !!document.getElementById('tour') || r === 'new' || r === 'edit'
     || (a && v.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName));
 }
-function scheduleRender(){ if (renderBlocked()) cloud.pendingRender = true; else { cloud.pendingRender = false; render(); } }
+function scheduleRender(){
+  var a = document.activeElement, qa = document.getElementById('qa-form');
+  if (qa && a && qa.contains(a) && document.getElementById('sheet').hidden && !document.getElementById('tour')){ refreshBuyList(); return; }
+  if (renderBlocked()) cloud.pendingRender = true; else { cloud.pendingRender = false; render(); }
+}
 function flushRender(){ if (CLOUD && cloud.pendingRender) setTimeout(scheduleRender, 50); }
 
 function commitOps(ops){
@@ -1135,7 +1160,9 @@ function statusOf(it){
   if (v === it.redLine + 1) return 'yellow';
   return 'green';
 }
-function isBuy(it){ return !it.archived && hasDaily(it) && statusOf(it) === 'red'; }
+function isBuy(it){ return !it.archived && hasDaily(it) && statusOf(it) === 'red' && !it.snoozed; }
+// 「這次先不補」：紅燈但先不放進待買清單，補貨或入庫後自動恢復
+function snoozedItems(){ return activeItems().filter(function(it){ return hasDaily(it) && statusOf(it) === 'red' && it.snoozed; }); }
 function buyItems(){ return activeItems().filter(isBuy); }
 function needToLeave(it){ return it.redLine + 1 - level(it); } // 至少補幾個才會移出待買
 function snap(it){ return { quantity: it.quantity, inUse: it.inUse, spare: it.spare }; }
@@ -1184,6 +1211,8 @@ function expAlert(it){
 function applyChange(it, action, d, extra, t){
   d = d || {};
   t = t || begin(it);
+  // 補貨、入庫後恢復「這次先不補」的提醒（記在 patch 裡，復原時一起還原）
+  if (it.snoozed && ((d.dQty || 0) > 0 || (d.dSpare || 0) > 0)) setF(t, 'snoozed', false);
   var before = snap(it);
   it.quantity += d.dQty || 0;
   it.inUse += d.dInUse || 0;
@@ -1521,8 +1550,8 @@ function openRestock(id, opt){
   var n = opt.n > 0 ? opt.n : 1, custom = n > 3;
   var canPick = hasDaily(it) && hasEm(it);
   openSheet(
-    '<h2>' + ic('restock') + '補貨：' + esc(it.name) + '</h2>' +
-    '<p class="sub">選擇這次買了幾' + esc(it.unit) + '，按「確認補貨」才會記錄。</p>' +
+    '<h2>' + ic('restock') + esc(opt.title || '補貨：' + it.name) + '</h2>' +
+    '<p class="sub">' + (opt.sub ? esc(opt.sub) : '選擇這次買了幾' + esc(it.unit) + '，按「確認補貨」才會記錄。') + '</p>' +
     (canPick ? '<span class="flabel">補到哪裡</span><div class="seg" id="rs-pool"><button data-pool="daily">日常</button><button data-pool="emergency">' + ic('sos', 'ic-sm') + ' 緊急備品</button></div>' : '') +
     '<div class="pick">' + [1, 2, 3].map(function(k){ return '<button class="pick-btn" data-n="' + k + '">+' + k + '</button>'; }).join('') +
     '<button class="pick-btn" data-n="custom">自訂</button></div>' +
@@ -1790,12 +1819,11 @@ function render(){
   v.innerHTML = (storageOk ? '' : '<div class="warn-banner">這個瀏覽器目前無法儲存資料（可能是無痕模式），關掉後紀錄會不見。</div>') + html;
   if (r.name === 'new' || r.name === 'edit') mountForm(r.name === 'edit' ? r.id : null);
   if (r.name === 'settings') mountSettings();
+  if (r.name === 'buy') mountBuy();
   // 底部導覽
   var tabKey = { home: '#/', item: '#/', buy: '#/buy', 'new': '#/new', edit: '#/', settings: '#/settings', emergency: '#/emergency', check: '#/emergency' }[r.name] || '#/';
   document.querySelectorAll('.tab').forEach(function(t){ t.classList.toggle('on', t.dataset.id === tabKey); });
-  var nEm = emBuyItems().length, n = buyItems().length + nEm;
-  var badge = document.getElementById('buy-badge'); badge.hidden = !n; badge.textContent = n;
-  var eb = document.getElementById('em-badge'); eb.hidden = !nEm; eb.textContent = nEm;
+  render_badges();
 }
 
 /* ================= 首頁 ================= */
@@ -1858,11 +1886,12 @@ function stockBody(it){
     '<button class="btn b-restock" data-act="restock" data-id="' + id + '">' + ic('restock') + '補貨</button></div>';
 }
 function cardHtml(it){
-  var st = statusOf(it);
+  var st = statusOf(it), snz = st === 'red' && it.snoozed;
   return '<article class="card st-' + st + '">' +
     '<div class="card-top" data-open="' + esc(it.id) + '"><div class="card-title"><h3>' + esc(it.name) + '</h3>' +
-    '<div class="meta">' + (it.location ? ic('pin', 'ic-sm') + esc(it.location) + ' · ' : '') + (it.mode === 'stock' ? '備品紅線 ' : '紅線 ') + it.redLine + '</div></div>' + pill(st) + '</div>' +
-    (it.mode === 'stock' ? stockBody(it) + openNotes(it, false) : countBody(it)) + dailyExpNote(it) + emLine(it) + '</article>';
+    '<div class="meta">' + (it.location ? ic('pin', 'ic-sm') + esc(it.location) + ' · ' : '') + (it.mode === 'stock' ? '備品紅線 ' : '紅線 ') + it.redLine + '</div></div>' + pill(st, snz ? '暫不補' : null) + '</div>' +
+    (it.mode === 'stock' ? stockBody(it) + openNotes(it, false) : countBody(it)) +
+    (snz ? noteLine('mut', 'cart', '這次先不補 · 補貨或入庫後恢復提醒') : '') + dailyExpNote(it) + emLine(it) + '</article>';
 }
 function byStatusThenName(a, b){
   var d = STATUS[statusOf(a)].rank - STATUS[statusOf(b)].rank;
@@ -1871,7 +1900,9 @@ function byStatusThenName(a, b){
 function passFilter(it){
   if (ui.cat && it.categoryId !== ui.cat) return false;
   if (!ui.filter) return true;
-  return ui.filter === 'exp' ? expAlert(it) : statusOf(it) === ui.filter;
+  if (ui.filter === 'exp') return expAlert(it);
+  if (ui.filter === 'red') return isBuy(it);
+  return statusOf(it) === ui.filter;
 }
 function renderHome(){
   var d = new Date(), all = activeItems().filter(hasDaily);
@@ -1891,7 +1922,7 @@ function renderHome(){
   }
   var scope = all.filter(function(it){ return !ui.cat || it.categoryId === ui.cat; });
   var c = { red: 0, yellow: 0, green: 0, exp: 0 };
-  scope.forEach(function(it){ c[statusOf(it)]++; if (expAlert(it)) c.exp++; });
+  scope.forEach(function(it){ var st = statusOf(it); if (!(st === 'red' && it.snoozed)) c[st]++; if (expAlert(it)) c.exp++; });
   var chips = [['red', 'cart', '待買'], ['yellow', 'alert', '快用完'], ['green', 'check', '充足']];
   if (c.exp || ui.filter === 'exp') chips.push(['exp', 'clock', '即將到期']);
   html += '<div class="summary" role="group" aria-label="依狀態篩選">' +
@@ -1937,21 +1968,145 @@ function emBuyWhy(e, it){
   if (e.soon) why.push('換新');
   return why.join('＋');
 }
+/* ---------- 臨時加的（家人隨手寫上去的，不是庫存） ---------- */
+function myUid(){ return CLOUD && cloud.user ? cloud.user.uid : null; }
+function whoName(u){ return CLOUD && u ? memberName(u) : ''; }
+function openShop(){ return (db.shopping || []).filter(function(x){ return x.status === 'open'; }).sort(function(a, b){ return a.createdAt - b.createdAt; }); }
+// 已買到的，當天還看得到，隔天自動收起來
+function boughtToday(){ var t0 = dayStart(now()); return (db.shopping || []).filter(function(x){ return x.status === 'bought' && x.doneAt >= t0; }).sort(function(a, b){ return b.doneAt - a.doneAt; }); }
+function getShop(id){ var r = null; (db.shopping || []).forEach(function(x){ if (x.id === id) r = x; }); return r; }
+// 對應的庫存物品：「加到待買」時記下的，或名字完全一樣的
+function shopItemFor(x){
+  if (x.itemId){ var it = getItem(x.itemId); if (it && !it.archived) return it; }
+  var n = x.name.trim().toLowerCase(), hit = null;
+  activeItems().forEach(function(it){ if (!hit && it.name.trim().toLowerCase() === n) hit = it; });
+  return hit;
+}
+function parseAmount(a){ var m = String(a || '').match(/\d+/); var n = m ? parseInt(m[0], 10) : 1; return Math.max(1, Math.min(99, n)); }
+// 超過 30 天的「已買到」紀錄直接清掉，清單不會越存越多
+function cleanupShop(){
+  var cut = now() - 30 * DAY, before = (db.shopping || []).length;
+  db.shopping = (db.shopping || []).filter(function(x){ return x.status === 'open' || (x.doneAt || 0) >= cut; });
+  if (db.shopping.length !== before) persist();
+}
+function addShop(name, amount, itemId){
+  name = String(name || '').trim(); amount = String(amount || '').trim();
+  if (!name){ showToast('請先輸入要買的東西'); return false; }
+  var dup = openShop().filter(function(x){ return itemId ? x.itemId === itemId : x.name.trim().toLowerCase() === name.toLowerCase(); })[0];
+  if (dup){ showToast('「' + dup.name + '」已經在待買清單上了'); return false; }
+  var x = { id: uid(), name: name, amount: amount, note: '', itemId: itemId || null, createdBy: myUid(), createdAt: now(), status: 'open', doneBy: null, doneAt: null };
+  db.shopping.push(x);
+  persist();
+  if (!(route().name === 'buy' && refreshBuyList())) render();
+  showToast('已加到待買：' + name + (amount ? ' ' + amount : ''), [{ label: '復原', icon: 'undo', fn: function(){ removeShop(x.id, true); } }], 4000);
+  return true;
+}
+function removeShop(id, silent){
+  var x = getShop(id); if (!x) return;
+  db.shopping = db.shopping.filter(function(y){ return y.id !== id; });
+  persist(); render();
+  if (!silent) showToast('已從待買清單刪掉「' + x.name + '」', [{ label: '復原', icon: 'undo', fn: function(){ db.shopping.push(x); persist(); render(); } }], 4000);
+}
+function shopDone(id){
+  var x = getShop(id); if (!x || x.status !== 'open') return;
+  x.status = 'bought'; x.doneBy = myUid(); x.doneAt = now();
+  persist(); render();
+  var it = shopItemFor(x);
+  if (it) openRestock(it.id, { pool: hasDaily(it) ? 'daily' : 'emergency', n: parseAmount(x.amount), title: '買到了，要入庫嗎？', sub: '「' + x.name + '」對應到庫存的「' + it.name + '」。要入庫就選數量後按「確認補貨」；不用的話按「取消」。' });
+  else showToast('已買到「' + x.name + '」', [{ label: '復原', icon: 'undo', fn: function(){ shopUndo(id); } }], 4000);
+}
+function shopUndo(id){
+  var x = getShop(id); if (!x) return;
+  x.status = 'open'; x.doneBy = null; x.doneAt = null;
+  persist(); render();
+}
+function openShopEdit(id){
+  var x = getShop(id); if (!x) return;
+  var it = shopItemFor(x);
+  openSheet('<h2>' + ic('edit') + '臨時加的：' + esc(x.name) + '</h2>' +
+    '<p class="sub">' + (whoName(x.createdBy) ? esc(whoName(x.createdBy)) + ' 在 ' : '') + fmtDateTime(x.createdAt) + ' 加的' + (it ? ' · 對應到庫存的「' + esc(it.name) + '」' : '') + '</p>' +
+    '<div class="field" style="margin-bottom:12px"><span class="flabel">名稱</span><input class="input" id="se-name" maxlength="30" value="' + esc(x.name) + '"></div>' +
+    '<div class="field" style="margin-bottom:12px"><span class="flabel">數量（選填）</span><input class="input" id="se-amt" maxlength="12" placeholder="例如：2 條、一把" value="' + esc(x.amount) + '"></div>' +
+    '<div class="field" style="margin-bottom:14px"><span class="flabel">備註（選填）</span><input class="input" id="se-note" maxlength="40" placeholder="例如：要挑嫩一點的" value="' + esc(x.note) + '"></div>' +
+    '<div class="sheet-acts"><button class="btn ghost" data-close>取消</button><button class="btn primary" data-ok>' + ic('check') + '儲存</button></div>' +
+    '<button class="btn block danger" data-del style="margin-top:12px">' + ic('trash') + '從待買清單刪掉</button>',
+    function(root){
+      root.querySelector('[data-ok]').onclick = function(){
+        var n = root.querySelector('#se-name').value.trim();
+        if (!n){ showToast('名稱不能是空的'); return; }
+        x.name = n; x.amount = root.querySelector('#se-amt').value.trim(); x.note = root.querySelector('#se-note').value.trim();
+        closeSheet(); persist(); render();
+      };
+      root.querySelector('[data-del]').onclick = function(){ closeSheet(); removeShop(id); };
+    });
+}
+// 日常區的「不用補」：這次先不補，或封存
+function openSkip(id){
+  var it = getItem(id); if (!it) return;
+  openSheet('<h2>' + ic('cart') + '「' + esc(it.name) + '」先不用補？</h2>' +
+    '<p class="sub">目前' + (it.mode === 'stock' ? '備品 ' + it.spare : '剩 ' + it.quantity) + ' ' + esc(it.unit) + '，紅線 ' + it.redLine + '。</p>' +
+    '<div class="choice"><button class="btn block" data-snooze>' + ic('clock') + '這次先不補</button><p class="fhint">移到最下面的「暫時不補」。下次補貨或入庫時，會自動恢復提醒。</p></div>' +
+    '<div class="choice"><button class="btn block" data-archive>' + ic('archive') + '封存這個物品</button><p class="fhint">以後都不買了。從首頁和待買清單拿掉，歷史紀錄保留，可以在「設定 → 已封存的物品」找回來。</p></div>' +
+    '<button class="btn block ghost" data-close style="margin-top:6px">取消</button>',
+    function(root){
+      root.querySelector('[data-snooze]').onclick = function(){
+        closeSheet(); it.snoozed = true; persist(); render();
+        showToast('「' + it.name + '」這次先不補', [{ label: '復原', icon: 'undo', fn: function(){ it.snoozed = false; persist(); render(); } }], 4000);
+      };
+      root.querySelector('[data-archive]').onclick = function(){
+        closeSheet(); it.archived = true; persist(); render();
+        showToast('已封存「' + it.name + '」', [{ label: '復原', icon: 'undo', fn: function(){ it.archived = false; persist(); render(); } }], 4000);
+      };
+    });
+}
+function shopRow(x){
+  var who = whoName(x.createdBy), sub = [x.note, who ? who + ' 加的' : ''].filter(Boolean).join(' · ');
+  return '<div class="buy-row shop-row"><button class="tick" data-act="shop-done" data-id="' + esc(x.id) + '" aria-label="已買到「' + esc(x.name) + '」"></button>' +
+    '<div class="buy-main" data-act="shop-edit" data-id="' + esc(x.id) + '"><b>' + esc(x.name) + (x.amount ? ' <span class="amt">' + esc(x.amount) + '</span>' : '') + '</b>' +
+    (sub ? '<small>' + esc(sub) + '</small>' : '') + '</div></div>';
+}
+function doneRow(x){
+  var who = whoName(x.doneBy);
+  return '<div class="buy-row shop-row done"><button class="tick on" data-act="shop-undo" data-id="' + esc(x.id) + '" aria-label="改回還沒買">' + ic('check', 'ic-sm') + '</button>' +
+    '<div class="buy-main"><b>' + esc(x.name) + (x.amount ? ' ' + esc(x.amount) : '') + '</b><small>✓ ' + (who ? esc(who) + ' ' : '') + '買到了 · ' + fmtDateTime(x.doneAt).split(' ')[1] + '</small></div></div>';
+}
+function buyTotal(){ return openShop().length + buyItems().length + emBuyItems().length; }
+function buyHead(){
+  var total = buyTotal();
+  return '<h1>待買清單 · ' + total + ' 項</h1>' + (total ? '<button class="btn sm" data-act="share">' + ic('share', 'ic-sm') + '分享清單</button>' : '');
+}
+// 輸入框和清單分開：在快速輸入框打字時，家人的更新只重畫清單，鍵盤不會被收掉
 function renderBuy(){
-  var list = buyItems().sort(catOrder), emList = emBuyItems().sort(catOrder);
-  var total = list.length + emList.length;
-  var html = '<header class="sub-head"><h1>待買清單 · ' + total + ' 項</h1>' +
-    (total ? '<button class="btn sm" data-act="share">' + ic('share', 'ic-sm') + '分享清單</button>' : '') + '</header>';
-  if (!total) return html + '<p class="hint">數量小於或等於紅線會自動加入；補到超過紅線才會移出。</p><div class="empty">' + artSvg('plant', 96) + '<h2>目前沒有要買的東西</h2><p>家裡的庫存都還夠用。</p></div>';
+  cleanupShop();
+  return '<header class="sub-head" id="buy-head">' + buyHead() + '</header>' +
+    '<form class="quick-add" id="qa-form" novalidate autocomplete="off"><input class="input" id="qa-name" maxlength="30" placeholder="臨時想買什麼？" enterkeyhint="done">' +
+    '<input class="input qa-amt" id="qa-amt" maxlength="12" placeholder="數量"><button class="btn primary" type="submit" aria-label="加到待買清單">' + ic('plus') + '</button></form>' +
+    '<div id="buy-list">' + buyListHtml() + '</div>';
+}
+function refreshBuyList(){
+  var h = document.getElementById('buy-head'), l = document.getElementById('buy-list');
+  if (!h || !l) return false;
+  h.innerHTML = buyHead(); l.innerHTML = buyListHtml(); render_badges();
+  return true;
+}
+function buyListHtml(){
+  var shop = openShop(), done = boughtToday(), list = buyItems().sort(catOrder), emList = emBuyItems().sort(catOrder), snz = snoozedItems().sort(catOrder);
+  var total = shop.length + list.length + emList.length, html = '';
+  if (!total && !done.length && !snz.length) return html + '<div class="empty">' + artSvg('plant', 96) + '<h2>目前沒有要買的東西</h2><p>家裡的庫存都還夠用。<br>臨時想買什麼，直接在上面打字就好。</p></div>';
+  if (shop.length || done.length){
+    html += '<h2 class="sec-title">' + ic('edit') + '臨時加的 · ' + shop.length + ' 項</h2><p class="hint">買到就打勾。名字對得到庫存物品的，會問要不要入庫。</p>' +
+      shop.map(shopRow).join('') + done.map(doneRow).join('');
+  }
   if (list.length){
-    html += '<h2 class="sec-title">' + ic('home') + '日常 · ' + list.length + ' 項</h2><p class="hint">數量 ≤ 紅線會自動加入；補到超過紅線才會移出。</p>';
+    html += '<h2 class="sec-title">' + ic('home') + '日常 · ' + list.length + ' 項</h2><p class="hint">數量 ≤ 紅線會自動加入；補到超過紅線才會移出。暫時不想買的按「不用補」。</p>';
     html += list.map(function(it){
       var cat = getCat(it.categoryId), since = redSince(it), need = needToLeave(it);
       return '<div class="buy-row">' + catArt(cat, 32) +
         '<div class="buy-main" data-open="' + esc(it.id) + '"><b>' + esc(it.name) + '</b>' +
         '<small>' + (it.mode === 'stock' ? (it.inUse ? '使用中 1 · ' : '沒有開封的 · ') + '備品 ' + it.spare : '剩 ' + it.quantity) + ' ' + esc(it.unit) + ' · 紅線 ' + it.redLine + (since ? ' · ' + fmtDate(since) + ' 起' : '') + '</small>' +
         '<span class="buy-need">' + ic('cart', 'ic-sm') + ' 至少補 ' + need + ' ' + esc(it.unit) + '</span></div>' +
-        '<button class="btn sm b-restock" data-act="restock" data-id="' + esc(it.id) + '">' + ic('check', 'ic-sm') + '已買到</button></div>';
+        '<div class="buy-acts"><button class="btn sm b-restock" data-act="restock" data-id="' + esc(it.id) + '">' + ic('check', 'ic-sm') + '已買到</button>' +
+        '<button class="btn sm ghost" data-act="skip" data-id="' + esc(it.id) + '">不用補</button></div></div>';
     }).join('');
   }
   if (emList.length){
@@ -1965,11 +2120,31 @@ function renderBuy(){
         '<button class="btn sm b-restock" data-act="em-restock" data-id="' + esc(it.id) + '" data-n="' + e.need + '">' + ic('check', 'ic-sm') + '已買到</button></div>';
     }).join('');
   }
+  if (snz.length){
+    html += '<details class="snz"><summary>' + ic('clock', 'ic-sm') + ' 暫時不補 · ' + snz.length + ' 項</summary><p class="hint">補貨或入庫後會自動回到上面。</p>' +
+      snz.map(function(it){
+        return '<div class="buy-row"><div class="buy-main" data-open="' + esc(it.id) + '"><b>' + esc(it.name) + '</b><small>' + (it.mode === 'stock' ? '備品 ' + it.spare : '剩 ' + it.quantity) + ' ' + esc(it.unit) + ' · 紅線 ' + it.redLine + '</small></div>' +
+          '<button class="btn sm" data-act="unsnooze" data-id="' + esc(it.id) + '">恢復提醒</button></div>';
+      }).join('') + '</details>';
+  }
   return html;
 }
+function mountBuy(){
+  var f = document.getElementById('qa-form'); if (!f) return;
+  f.onsubmit = function(e){
+    e.preventDefault();
+    var n = f.querySelector('#qa-name'), a = f.querySelector('#qa-amt');
+    if (addShop(n.value, a.value)){ n.value = ''; a.value = ''; n.focus(); }
+  };
+}
 function buyText(){
-  var d = new Date(), list = buyItems(), emList = emBuyItems().sort(catOrder);
+  var d = new Date(), list = buyItems(), emList = emBuyItems().sort(catOrder), shop = openShop();
   var lines = ['🛒 待買清單（' + (d.getMonth() + 1) + '/' + d.getDate() + '）'];
+  if (shop.length){
+    lines.push('');
+    lines.push('【✏️ 臨時加的】');
+    shop.forEach(function(x){ lines.push('・' + x.name + (x.amount ? ' ' + x.amount : '') + (x.note ? '（' + x.note + '）' : '')); });
+  }
   sortedCats().concat([null]).forEach(function(cat){
     var sub = list.filter(function(it){ return cat ? it.categoryId === cat.id : !getCat(it.categoryId); });
     if (!sub.length) return;
@@ -2220,6 +2395,8 @@ function renderDetail(id){
     (daily ? '<button class="btn" data-act="adjust" data-id="' + esc(it.id) + '">' + ic('adjust') + '盤點校正</button>' +
              '<button class="btn" data-act="switch" data-id="' + esc(it.id) + '">' + ic('swap') + '切換模式</button>' : '') +
     '<button class="btn" data-act="nav" data-id="#/edit/' + esc(it.id) + '">' + ic('edit') + '編輯資料</button>' +
+    '<button class="btn" data-act="shop-add-item" data-id="' + esc(it.id) + '">' + ic('cart') + '加到待買</button>' +
+    (it.snoozed ? '<button class="btn" data-act="unsnooze" data-id="' + esc(it.id) + '">' + ic('bell') + '恢復補貨提醒</button>' : '') +
     (it.archived ? '<button class="btn" data-act="unarchive" data-id="' + esc(it.id) + '">' + ic('archive') + '取消封存</button>'
                  : '<button class="btn" data-act="archive" data-id="' + esc(it.id) + '">' + ic('archive') + '封存</button>') +
     '</div></section>';
@@ -2513,7 +2690,7 @@ function mountSettings(){
   });
 }
 function render_badges(){
-  var nEm = emBuyItems().length, n = buyItems().length + nEm;
+  var nEm = emBuyItems().length, n = buyItems().length + nEm + openShop().length;
   var badge = document.getElementById('buy-badge'); badge.hidden = !n; badge.textContent = n;
   var eb = document.getElementById('em-badge'); eb.hidden = !nEm; eb.textContent = nEm;
 }
@@ -2622,6 +2799,12 @@ document.addEventListener('click', function(e){
           function(){ var nm = getItem(id).name; db.items = db.items.filter(function(x){ return x.id !== id; }); db.logs = db.logs.filter(function(l){ return l.itemId !== id; }); hideToast(); persist(); render(); showToast('已永久刪除「' + nm + '」', null, 2500); });
         break;
       case 'tour': openTour(); break;
+      case 'shop-done': shopDone(id); break;
+      case 'shop-undo': shopUndo(id); break;
+      case 'shop-edit': openShopEdit(id); break;
+      case 'shop-add-item': var si = getItem(id); if (si) addShop(si.name, '', si.id); break;
+      case 'skip': openSkip(id); break;
+      case 'unsnooze': var us = getItem(id); if (us){ us.snoozed = false; persist(); render(); showToast('已恢復「' + us.name + '」的補貨提醒', null, 2500); } break;
       case 'cat-edit': openCatEditor(id); break;
       case 'cat-up': moveCat(id, -1); break;
       case 'cat-down': moveCat(id, 1); break;

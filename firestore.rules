@@ -3,7 +3,7 @@ rules_version = '2';
 // 我家的小倉庫：安全規則
 // - 每個家庭的資料只有成員看得到；不同家庭（例如二姊家）互相看不到
 // - 用邀請碼只能把「自己」加進家庭
-// - 個人島帳號（islandUid）：只能讀庫存（分類、物品、歷史紀錄、檢查紀錄）、只能「新增」本週菜單；不能改、不能刪任何東西
+// - 個人島帳號（islandUid）：只能讀庫存（分類、物品、歷史紀錄、檢查紀錄）和臨時加的待買項目、只能「新增」本週菜單；不能改、不能刪任何東西
 // 設計說明見 docs/firebase-plan.md
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -101,6 +101,12 @@ service cloud.firestore {
         allow write: if isMember(hid);
       }
       match /checks/{id} {
+        allow read: if isMember(hid) || isIsland(hid);
+        allow write: if isMember(hid);
+      }
+
+      // 臨時加的待買項目：成員讀寫；島帳號只能讀（排菜單時避開已經寫上去的東西）
+      match /shopping/{id} {
         allow read: if isMember(hid) || isIsland(hid);
         allow write: if isMember(hid);
       }

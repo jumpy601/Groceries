@@ -131,9 +131,25 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     await C.fill('#g-hname', '二姊家'); await C.click('#gate-create button[type=submit]');
     ok(await C.until(() => !cloud.gate && db.categories.length === 3), '二姊建立自己的家庭');
     ok(await C.E(() => db.items.length) === 0, '二姊看不到我們家的物品');
+    ok(await C.E(() => db.shopping.length) === 0, '二姊看不到我們家的臨時待買項目');
     ok(await C.E(() => cloud.house.inviteCode) !== code, '二姊有自己的邀請碼');
     const sisterReadsUs = await C.E(hid => cloud.fs.collection('households').doc(hid).collection('items').get().then(() => 'read', e => e.code), await A.E(() => cloud.hid));
     ok(sisterReadsUs === 'permission-denied', '二姊直接讀我們家的資料會被擋（permission-denied）');
+
+    console.log('臨時加的，兩人同步（v2.2）');
+    await B.goto(URL + '#/buy'); await B.waitForSelector('#qa-name');
+    await B.fill('#qa-name', '絲瓜'); await B.fill('#qa-amt', '2 條'); await B.click('#qa-form button[type=submit]');
+    ok(await A.until(() => db.shopping.some(x => x.name === '絲瓜' && x.status === 'open')), '伴侶加「絲瓜 2 條」→ 你的手機也有');
+    await A.goto(URL + '#/buy'); await A.waitForSelector('.shop-row');
+    ok((await A.textContent('.shop-row')).includes('小美 加的'), '你看到是「小美 加的」');
+    await A.click('[data-act=shop-done]');
+    ok(await B.until(() => db.shopping.some(x => x.name === '絲瓜' && x.status === 'bought')), '你打勾 → 伴侶那邊變成已買到');
+    await B.goto(URL + '#/buy'); await B.waitForSelector('.shop-row.done');
+    ok((await B.textContent('.shop-row.done')).includes('小明 買到了'), '伴侶看到「✓ 小明 買到了」');
+    await B.E(id => { const it = getItem(id); it.snoozed = true; persist(); }, egg);
+    ok(await A.until(id => getItem(id).snoozed === true, egg), '「這次先不補」也會同步');
+    await A.E(id => { const t = begin(getItem(id)); bAdd(t, 'daily', 1, null); applyChange(getItem(id), 'add', { dQty: 1 }, null, t); }, egg);
+    ok(await B.until(id => getItem(id).snoozed === false, egg), '你入庫後，伴侶那邊也自動恢復提醒');
 
     console.log('重新整理、離線快取');
     await B.reload();
@@ -160,12 +176,13 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
 
     console.log('登出、忘記密碼');
     await A.goto(URL + '#/settings'); await A.waitForSelector('[data-act=logout]');
+    const eggBefore = await qty(A, '雞蛋');
     await A.click('[data-act=logout]');
     ok(await A.until(() => cloud.gate === 'login'), '登出後回到登入畫面');
     await A.fill('#g-email', 'me@test.com'); await A.click('[data-gate=reset]');
     ok(await A.until(() => /已寄出重設密碼信/.test(document.getElementById('gate').textContent)), '忘記密碼 → 「已寄出重設密碼信」');
     await A.fill('#g-email', 'me@test.com'); await A.fill('#g-pw', 'secret123'); await A.click('#gate-form button[type=submit]');
-    ok(await A.until(() => !cloud.gate && db.items.some(i => i.name === '雞蛋' && i.quantity === 7)), '重新登入，資料都在（雞蛋 7 顆）');
+    ok(await A.until(q => !cloud.gate && db.items.some(i => i.name === '雞蛋' && i.quantity === q), eggBefore), '重新登入，資料都在（雞蛋數量和登出前一樣：' + eggBefore + ' 顆）');
 
     console.log('單機資料不會被上傳');
     const L = await b.newContext({ viewport: { width: 390, height: 844 } });
