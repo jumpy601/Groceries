@@ -226,6 +226,8 @@ button{cursor:pointer;touch-action:manipulation}
 .quick-add .btn{flex:0 0 52px;padding:0}
 .tick{width:34px;height:34px;border-radius:50%;border:2px solid #CFC5B8;background:var(--card);flex:0 0 auto;display:flex;align-items:center;justify-content:center;color:#fff;padding:0}
 .tick.on{background:var(--green-dot);border-color:var(--green-dot)}
+.x-btn{width:36px;height:36px;color:var(--muted);background:transparent;flex:0 0 auto}
+.clear-done{display:block;margin:2px auto 0;font-size:14px}
 .shop-row .amt{color:var(--ink2);font-size:15px}
 .shop-row.done{background:transparent;box-shadow:none;border:1.5px dashed var(--line)}
 .shop-row.done b{text-decoration:line-through;color:var(--muted)}
@@ -369,7 +371,7 @@ button{cursor:pointer;touch-action:manipulation}
 
 <script>
 'use strict';
-var APP_VERSION = 'v2.2';
+var APP_VERSION = 'v2.3';
 var STORE_KEY = 'pantry.v1';
 var DAY = 86400000;
 
@@ -2015,6 +2017,13 @@ function shopDone(id){
   if (it) openRestock(it.id, { pool: hasDaily(it) ? 'daily' : 'emergency', n: parseAmount(x.amount), title: '買到了，要入庫嗎？', sub: '「' + x.name + '」對應到庫存的「' + it.name + '」。要入庫就選數量後按「確認補貨」；不用的話按「取消」。' });
   else showToast('已買到「' + x.name + '」', [{ label: '復原', icon: 'undo', fn: function(){ shopUndo(id); } }], 4000);
 }
+function clearDone(){
+  var gone = boughtToday(); if (!gone.length) return;
+  var ids = gone.map(function(x){ return x.id; });
+  db.shopping = db.shopping.filter(function(x){ return ids.indexOf(x.id) < 0; });
+  persist(); render();
+  showToast('已清除 ' + gone.length + ' 項已買到的', [{ label: '復原', icon: 'undo', fn: function(){ db.shopping = db.shopping.concat(gone); persist(); render(); } }], 4000);
+}
 function shopUndo(id){
   var x = getShop(id); if (!x) return;
   x.status = 'open'; x.doneBy = null; x.doneAt = null;
@@ -2063,12 +2072,14 @@ function shopRow(x){
   var who = whoName(x.createdBy), sub = [x.note, who ? who + ' 加的' : ''].filter(Boolean).join(' · ');
   return '<div class="buy-row shop-row"><button class="tick" data-act="shop-done" data-id="' + esc(x.id) + '" aria-label="已買到「' + esc(x.name) + '」"></button>' +
     '<div class="buy-main" data-act="shop-edit" data-id="' + esc(x.id) + '"><b>' + esc(x.name) + (x.amount ? ' <span class="amt">' + esc(x.amount) + '</span>' : '') + '</b>' +
-    (sub ? '<small>' + esc(sub) + '</small>' : '') + '</div></div>';
+    (sub ? '<small>' + esc(sub) + '</small>' : '') + '</div>' + delBtn(x) + '</div>';
 }
+// 每一列右邊直接刪：還沒買的、已經買到的都可以
+function delBtn(x){ return '<button class="mini x-btn" data-act="shop-del" data-id="' + esc(x.id) + '" aria-label="刪掉「' + esc(x.name) + '」">' + ic('close', 'ic-sm') + '</button>'; }
 function doneRow(x){
   var who = whoName(x.doneBy);
   return '<div class="buy-row shop-row done"><button class="tick on" data-act="shop-undo" data-id="' + esc(x.id) + '" aria-label="改回還沒買">' + ic('check', 'ic-sm') + '</button>' +
-    '<div class="buy-main"><b>' + esc(x.name) + (x.amount ? ' ' + esc(x.amount) : '') + '</b><small>✓ ' + (who ? esc(who) + ' ' : '') + '買到了 · ' + fmtDateTime(x.doneAt).split(' ')[1] + '</small></div></div>';
+    '<div class="buy-main"><b>' + esc(x.name) + (x.amount ? ' ' + esc(x.amount) : '') + '</b><small>✓ ' + (who ? esc(who) + ' ' : '') + '買到了 · ' + fmtDateTime(x.doneAt).split(' ')[1] + '</small></div>' + delBtn(x) + '</div>';
 }
 function buyTotal(){ return openShop().length + buyItems().length + emBuyItems().length; }
 function buyHead(){
@@ -2094,8 +2105,9 @@ function buyListHtml(){
   var total = shop.length + list.length + emList.length, html = '';
   if (!total && !done.length && !snz.length) return html + '<div class="empty">' + artSvg('plant', 96) + '<h2>目前沒有要買的東西</h2><p>家裡的庫存都還夠用。<br>臨時想買什麼，直接在上面打字就好。</p></div>';
   if (shop.length || done.length){
-    html += '<h2 class="sec-title">' + ic('edit') + '臨時加的 · ' + shop.length + ' 項</h2><p class="hint">買到就打勾。名字對得到庫存物品的，會問要不要入庫。</p>' +
-      shop.map(shopRow).join('') + done.map(doneRow).join('');
+    html += '<h2 class="sec-title">' + ic('edit') + '臨時加的 · ' + shop.length + ' 項</h2><p class="hint">買到就打勾，不要了按 ✕。名字對得到庫存物品的，會問要不要入庫。</p>' +
+      shop.map(shopRow).join('') + done.map(doneRow).join('') +
+      (done.length ? '<button class="link-btn clear-done" data-act="shop-clear-done">清除已買到的 ' + done.length + ' 項</button>' : '');
   }
   if (list.length){
     html += '<h2 class="sec-title">' + ic('home') + '日常 · ' + list.length + ' 項</h2><p class="hint">數量 ≤ 紅線會自動加入；補到超過紅線才會移出。暫時不想買的按「不用補」。</p>';
@@ -2802,6 +2814,8 @@ document.addEventListener('click', function(e){
       case 'shop-done': shopDone(id); break;
       case 'shop-undo': shopUndo(id); break;
       case 'shop-edit': openShopEdit(id); break;
+      case 'shop-del': removeShop(id); break;
+      case 'shop-clear-done': clearDone(); break;
       case 'shop-add-item': var si = getItem(id); if (si) addShop(si.name, '', si.id); break;
       case 'skip': openSkip(id); break;
       case 'unsnooze': var us = getItem(id); if (us){ us.snoozed = false; persist(); render(); showToast('已恢復「' + us.name + '」的補貨提醒', null, 2500); } break;

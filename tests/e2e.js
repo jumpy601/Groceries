@@ -311,6 +311,27 @@ function ok(c, m){ if (c) console.log('  ✓ ' + m); else { fails++; console.log
   ok(await E(() => db.shopping.length) === 0, '超過 30 天的已買到紀錄自動清掉');
   await shot('buy-v22');
 
+  console.log('臨時加的：直接刪（v2.3）');
+  await p.fill('#qa-name', '測試-刪我'); await p.click('#qa-form button[type=submit]'); await sleep(200);
+  const delId = await E(() => db.shopping.find(x => x.name === '測試-刪我').id);
+  ok(await p.isVisible(`.shop-row [data-act=shop-del][data-id="${delId}"]`), '還沒買的那一列右邊有 ✕');
+  await p.click(`[data-act=shop-del][data-id="${delId}"]`); await sleep(200);
+  ok(await E(id => !db.shopping.some(x => x.id === id), delId), '按 ✕ 直接刪掉');
+  await p.click('#toast button'); await sleep(200);
+  ok(await E(id => db.shopping.some(x => x.id === id && x.status === 'open'), delId), '按「復原」放回來');
+  await p.click(`[data-act=shop-done][data-id="${delId}"]`); await sleep(200);
+  ok(await p.isVisible(`.shop-row.done [data-act=shop-del][data-id="${delId}"]`), '已買到的那一列也有 ✕');
+  await p.click(`.shop-row.done [data-act=shop-del][data-id="${delId}"]`); await sleep(200);
+  ok(await E(id => !db.shopping.some(x => x.id === id), delId), '已買到的也能直接刪，不用等隔天');
+  for (const n of ['測試-A', '測試-B']){ await p.fill('#qa-name', n); await p.click('#qa-form button[type=submit]'); await sleep(150); }
+  for (const n of ['測試-A', '測試-B']){ const i = await E(n => db.shopping.find(x => x.name === n).id, n); await p.click(`[data-act=shop-done][data-id="${i}"]`); await sleep(150); }
+  ok((await p.textContent('.clear-done')).includes('清除已買到的 2 項'), '出現「清除已買到的 2 項」');
+  await p.click('.clear-done'); await sleep(200);
+  ok(await E(() => !db.shopping.some(x => x.status === 'bought')) && !(await p.$('.clear-done')), '一次清掉已買到的');
+  await p.click('#toast button'); await sleep(200);
+  ok(await E(() => db.shopping.filter(x => x.status === 'bought').length) === 2, '清除也能復原');
+  await p.click('.clear-done'); await sleep(200);
+
   console.log('臨時加的對得到庫存 → 問要不要入庫（v2.2）');
   const yo = await E(() => db.items.find(i => i.name === '測試-優格'));
   await p.fill('#qa-name', '測試-優格'); await p.fill('#qa-amt', '3 盒'); await p.click('#qa-form button[type=submit]'); await sleep(200);

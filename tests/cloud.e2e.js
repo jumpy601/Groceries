@@ -146,6 +146,8 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     ok(await B.until(() => db.shopping.some(x => x.name === '絲瓜' && x.status === 'bought')), '你打勾 → 伴侶那邊變成已買到');
     await B.goto(URL + '#/buy'); await B.waitForSelector('.shop-row.done');
     ok((await B.textContent('.shop-row.done')).includes('小明 買到了'), '伴侶看到「✓ 小明 買到了」');
+    await B.click('.shop-row.done [data-act=shop-del]');
+    ok(await A.until(() => !db.shopping.some(x => x.name === '絲瓜')), '伴侶按 ✕ 刪掉已買到的絲瓜 → 你那邊也消失');
     await B.E(id => { const it = getItem(id); it.snoozed = true; persist(); }, egg);
     ok(await A.until(id => getItem(id).snoozed === true, egg), '「這次先不補」也會同步');
     await A.E(id => { const t = begin(getItem(id)); bAdd(t, 'daily', 1, null); applyChange(getItem(id), 'add', { dQty: 1 }, null, t); }, egg);
