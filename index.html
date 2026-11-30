@@ -371,7 +371,7 @@ button{cursor:pointer;touch-action:manipulation}
 
 <script>
 'use strict';
-var APP_VERSION = 'v2.3';
+var APP_VERSION = 'v2.4';
 var STORE_KEY = 'pantry.v1';
 var DAY = 86400000;
 
@@ -1230,9 +1230,23 @@ function applyChange(it, action, d, extra, t){
   if (t.bch.length) log.bch = t.bch;
   if (Object.keys(t.patch).length) log.patch = t.patch;
   if (extra) for (var k in extra) log[k] = extra[k];
+  if (action === 'add' || action === 'restock' || action === 'emRestock'){
+    var closed = closeShopFor(it);
+    if (closed.length) log.shopDone = closed;
+  }
   db.logs.push(log);
-  if (CLOUD) cloudDelta(it, log, 1); else persist();
+  if (CLOUD){ cloudDelta(it, log, 1); if (log.shopDone) persist(); } else persist();
   return log;
+}
+// 買回來了：待買清單「臨時加的」裡對應這個物品（加到待買的，或名字一樣的）一起打勾
+function closeShopFor(it){
+  var n = it.name.trim().toLowerCase(), ids = [];
+  (db.shopping || []).forEach(function(x){
+    if (x.status === 'open' && (x.itemId === it.id || (!x.itemId && x.name.trim().toLowerCase() === n))){
+      x.status = 'bought'; x.doneBy = myUid(); x.doneAt = now(); ids.push(x.id);
+    }
+  });
+  return ids;
 }
 
 /* ================= 使用速度 ================= */
@@ -1333,7 +1347,8 @@ function undoLast(u){
   if (log.patch) for (var k in log.patch) it[k] = log.patch[k][0];
   it.updatedAt = now();
   db.logs.splice(idx, 1);
-  if (CLOUD) cloudDelta(it, log, -1); else persist();
+  (log.shopDone || []).forEach(function(sid){ var x = getShop(sid); if (x){ x.status = 'open'; x.doneBy = null; x.doneAt = null; } });
+  if (CLOUD){ cloudDelta(it, log, -1); if (log.shopDone) persist(); } else persist();
   render();
   showToast('已復原：' + it.name, null, 2500);
 }
@@ -1345,6 +1360,10 @@ function afterAction(it, log, msg, more, wasEm){
     var isRed = statusOf(it) === 'red';
     if (!wasRed && isRed) msg += '，已加入待買清單';
     else if (wasRed && !isRed) msg += '，已移出待買清單';
+  }
+  if (log.shopDone && log.shopDone.length){
+    var names = log.shopDone.map(function(sid){ var x = getShop(sid); return x ? '「' + x.name + '」' : ''; }).join('');
+    msg += '，待買清單的' + names + '也打勾了';
   }
   if (wasEm !== undefined){
     var nowEm = !!emBuy(it);
@@ -1996,6 +2015,10 @@ function addShop(name, amount, itemId){
   if (!name){ showToast('請先輸入要買的東西'); return false; }
   var dup = openShop().filter(function(x){ return itemId ? x.itemId === itemId : x.name.trim().toLowerCase() === name.toLowerCase(); })[0];
   if (dup){ showToast('「' + dup.name + '」已經在待買清單上了'); return false; }
+  var same = itemId ? getItem(itemId) : null;
+  if (!same) activeItems().forEach(function(it){ if (!same && it.name.trim().toLowerCase() === name.toLowerCase()) same = it; });
+  if (same && isBuy(same)){ showToast('「' + same.name + '」庫存不足，已經在待買清單的日常區了'); return false; }
+  if (same && emBuy(same) && !hasDaily(same)){ showToast('「' + same.name + '」已經在待買清單的緊急備品區了'); return false; }
   var x = { id: uid(), name: name, amount: amount, note: '', itemId: itemId || null, createdBy: myUid(), createdAt: now(), status: 'open', doneBy: null, doneAt: null };
   db.shopping.push(x);
   persist();

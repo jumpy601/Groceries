@@ -148,6 +148,11 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     ok((await B.textContent('.shop-row.done')).includes('小明 買到了'), '伴侶看到「✓ 小明 買到了」');
     await B.click('.shop-row.done [data-act=shop-del]');
     ok(await A.until(() => !db.shopping.some(x => x.name === '絲瓜')), '伴侶按 ✕ 刪掉已買到的絲瓜 → 你那邊也消失');
+    await B.E(id => addShop('雞蛋', '', id), egg);
+    ok(await A.until(() => db.shopping.some(x => x.name === '雞蛋' && x.status === 'open')), '伴侶把雞蛋「加到待買」');
+    await A.goto(URL); await A.waitForSelector(`[data-act=add][data-id="${egg}"]`);
+    await A.click(`[data-act=add][data-id="${egg}"]`);
+    ok(await B.until(() => db.shopping.some(x => x.name === '雞蛋' && x.status === 'bought')), '你在首頁入庫 → 伴侶的待買清單裡雞蛋也打勾了');
     await B.E(id => { const it = getItem(id); it.snoozed = true; persist(); }, egg);
     ok(await A.until(id => getItem(id).snoozed === true, egg), '「這次先不補」也會同步');
     await A.E(id => { const t = begin(getItem(id)); bAdd(t, 'daily', 1, null); applyChange(getItem(id), 'add', { dQty: 1 }, null, t); }, egg);

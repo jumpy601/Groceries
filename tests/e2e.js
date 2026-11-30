@@ -352,6 +352,31 @@ function ok(c, m){ if (c) console.log('  ✓ ' + m); else { fails++; console.log
   await p.click('[data-act=shop-add-item]'); await sleep(200);
   ok((await p.textContent('#toast')).includes('已經在待買清單上了'), '重複按會提示');
 
+  console.log('從首頁補貨，待買清單跟著更新（v2.4）');
+  const yq = await E(id => getItem(id).quantity, yo.id);
+  ok(await E(id => db.shopping.some(x => x.itemId === id && x.status === 'open'), yo.id), '測試-優格（加到待買）還在臨時加的');
+  await p.goto(URL); await sleep(200);
+  await p.click(`[data-act=add][data-id="${yo.id}"]`); await sleep(250);
+  ok(await E(id => !db.shopping.some(x => x.itemId === id && x.status === 'open') && db.shopping.some(x => x.itemId === id && x.status === 'bought'), yo.id), '首頁按「入庫」→ 待買清單裡的測試-優格自動打勾');
+  ok((await p.textContent('#toast')).includes('待買清單的「測試-優格」也打勾了'), 'toast 說明「待買清單的…也打勾了」');
+  await p.click('#toast button'); await sleep(250);
+  ok(await E(([id, q]) => getItem(id).quantity === q && db.shopping.some(x => x.itemId === id && x.status === 'open'), [yo.id, yq]), '按「復原」→ 數量和待買清單的打勾一起退回');
+  await p.goto(URL + '#/buy'); await sleep(200);
+  await p.fill('#qa-name', '測試-手寫'); await p.click('#qa-form button[type=submit]'); await sleep(150);
+  await E(() => { const n = { id: 'hand1', name: '測試-手寫', categoryId: db.categories[0].id, unit: '個', mode: 'stock', quantity: 0, inUse: 0, spare: 0, redLine: 0, batches: [], createdAt: Date.now() }; db.items.push(n); persist(); });
+  await E(() => openRestock('hand1', { pool: 'daily' })); await sleep(300);
+  await p.click('#sheet [data-ok]'); await sleep(300);
+  ok(await E(() => db.shopping.some(x => x.name === '測試-手寫' && x.status === 'bought')), '名字一樣的臨時項目，補貨（使用中／備品）後也自動打勾');
+  await E(() => { const it = getItem('hand1'); it.spare = 0; it.batches = []; persist(); render(); });
+  ok(await E(() => isBuy(getItem('hand1'))), '測試-手寫 備品 0 ≤ 紅線 0，在日常區');
+  await p.goto(URL + '#/buy'); await sleep(200);
+  await p.fill('#qa-name', '測試-手寫'); await p.click('#qa-form button[type=submit]'); await sleep(200);
+  ok((await p.textContent('#toast')).includes('已經在待買清單的日常區了') && !(await E(() => db.shopping.some(x => x.name === '測試-手寫' && x.status === 'open'))), '已經在日常區的，不能再用臨時加的加一次');
+  await p.goto(URL + '#/item/hand1'); await sleep(200);
+  await p.click('[data-act=shop-add-item]'); await sleep(200);
+  ok((await p.textContent('#toast')).includes('已經在待買清單的日常區了'), '物品頁「加到待買」也一樣不會重複');
+  await E(() => { db.items = db.items.filter(i => i.id !== 'hand1'); db.shopping = db.shopping.filter(x => x.name !== '測試-手寫'); persist(); });
+
   console.log('日常區「不用補」（v2.2）');
   const egg2 = await E(() => { const it = db.items.find(i => i.name === '測試-雞蛋'); it.quantity = 2; it.redLine = 6; const t = begin(it); syncPool(t, 'daily', 2); persist(); return it.id; });
   await p.goto(URL + '#/buy'); await sleep(200);
