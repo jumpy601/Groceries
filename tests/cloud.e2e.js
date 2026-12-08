@@ -15,8 +15,9 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
 
 (async () => {
   const server = http.createServer((req, res) => {
-    const f = path.join(ROOT, decodeURIComponent(req.url.split('?')[0]));
-    if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()){ res.writeHead(404); return res.end(); }
+    let f = path.join(ROOT, decodeURIComponent(req.url.split('?')[0]));
+    if (f.startsWith(ROOT) && fs.existsSync(f) && fs.statSync(f).isDirectory()) f = path.join(f, 'index.html'); // 和 GitHub Pages 一樣
+    if (!f.startsWith(ROOT) || !fs.existsSync(f)){ res.writeHead(404); return res.end(); }
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream' });
     fs.createReadStream(f).pipe(res);
   }).listen(PORT);
@@ -200,6 +201,32 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     await signup(Lp, '測試', 'local@test.com'); await Lp.click('#gate-create button[type=submit]');
     ok(await Lp.until(() => !cloud.gate) && await Lp.E(() => db.items.length) === 0, '建立新家庭後是空的，單機資料沒有被上傳');
     ok(await Lp.E(() => JSON.parse(localStorage.getItem('pantry.v1')).items.length) === 1, '單機資料仍留在手機上，沒有被刪掉');
+
+    console.log('離線查看（v2.5）');
+    await A.goto(URL); await A.waitForSelector('.card');
+    ok(await A.E(() => navigator.serviceWorker.ready.then(r => !!r.active)), 'Service Worker 已啟動');
+    await A.reload(); await A.waitForSelector('.card');
+    ok(await A.E(() => caches.open('pantry-' + APP_VERSION).then(c => c.match('vendor/firebase/firebase-firestore-compat.js')).then(r => !!r)), 'Firebase 程式已經預先存進快取');
+    const onlineQty = await qty(A, '雞蛋');
+    await A.context().setOffline(true);
+    await A.reload();
+    ok(await A.until(q => !cloud.gate && db.items.some(i => i.name === '雞蛋' && i.quantity === q), onlineQty, 15000), '斷網後重新打開 app，還看得到庫存（雞蛋 ' + onlineQty + ' 顆）');
+    ok(await A.isVisible('.offline-banner') && (await A.textContent('.offline-banner')).includes('離線中'), '最上面顯示「離線中」');
+    await A.shot('offline');
+    await A.goto(URL + '#/buy'); await A.waitForSelector('#buy-list');
+    ok((await A.textContent('#view')).includes('待買清單'), '離線也能看待買清單');
+    await A.goto(URL + '#/item/' + egg); await A.waitForSelector('.hist');
+    ok((await A.$$('.hist .h-row')).length > 0, '離線也能看歷史紀錄');
+    await A.goto(URL); await A.waitForSelector('.card');
+    await A.click(`[data-act=consume][data-id="${egg}"]`);
+    ok(await A.until(q => db.items.find(i => i.name === '雞蛋').quantity === q - 1, onlineQty), '離線時按「用掉」，畫面照樣更新');
+    await A.context().setOffline(false);
+    await A.E(() => window.dispatchEvent(new Event('online')));
+    ok(await A.until(() => !document.querySelector('.offline-banner')), '連上網路後「離線中」提示消失');
+    ok(await A.E(() => Promise.race([cloud.fs.waitForPendingWrites().then(() => true), new Promise(r => setTimeout(() => r(false), 10000))])), '離線時的變更已經上傳');
+    const Z = await phone('你的另一支手機');
+    await Z.waitForSelector('#g-email'); await Z.fill('#g-email', 'me@test.com'); await Z.fill('#g-pw', 'secret123'); await Z.click('#gate-form button[type=submit]');
+    ok(await Z.until(q => !cloud.gate && db.items.some(i => i.name === '雞蛋' && i.quantity === q - 1), onlineQty, 15000), '用另一支手機登入，看到離線時那一筆（雞蛋 ' + (onlineQty - 1) + ' 顆）');
 
     await A.goto(URL); await A.waitForSelector('.card'); await A.shot('home');
   } catch (e) {
