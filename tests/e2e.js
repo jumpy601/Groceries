@@ -207,6 +207,26 @@ function ok(c, m){ if (c) console.log('  ✓ ' + m); else { fails++; console.log
   ok(rr.oe === d10, '使用中那瓶的效期存成「這瓶的效期」');
   ok(rr.sp === 2 && rr.b.length === 2 && rr.b[0][1] === d10 && rr.b[1][1] === d90, '備品 2 瓶：1 瓶沿用自動帶入的 ' + d10 + '、1 瓶改成 ' + d90);
   ok(rr.od === 10 && (await p.textContent('.card:has(h3:text("測試-醬油"))')).includes('已開封 10 天'), '開封日期 10 天前 → 卡片顯示「已開封 10 天」');
+
+  console.log('修改開封中那瓶的包裝效期（v2.6）');
+  const soyId = await E(() => db.items.find(i => i.name === '測試-醬油').id);
+  await p.goto(URL + '#/item/' + soyId); await sleep(200);
+  ok((await p.textContent('.panel:has([data-act=edit-open-exp])')).includes('這瓶的包裝效期'), '物品頁寫「這瓶的包裝效期」，跟開封後期限分開');
+  await p.click('[data-act=edit-open-exp]'); await sleep(200);
+  ok(await p.inputValue('#eox-date') === d10, '面板預設帶入目前的包裝效期');
+  await p.fill('#eox-date', d90); await p.click('#sheet [data-ok]'); await sleep(250);
+  rr = await E(id => ({ oe: getItem(id).openedExp, b: batchesOf(getItem(id), 'daily').map(b => b.exp), log: db.logs[db.logs.length - 1] }), soyId);
+  ok(rr.oe === d90, '包裝效期改成 ' + d90);
+  ok(rr.b.length === 2 && rr.b[0] === d10 && rr.b[1] === d90, '備品的效期不受影響');
+  ok(rr.log.action === 'editOpenExp' && (await p.textContent('#toast')).includes('包裝效期改成'), '有提示，也記進紀錄');
+  ok((await p.textContent('.hist .h-row:first-child')).includes('包裝效期：'), '物品頁紀錄第一筆是「包裝效期」的變動');
+  await p.click('#toast button'); await sleep(250);
+  ok(await E(id => getItem(id).openedExp, soyId) === d10, '復原 → 回到原本的包裝效期');
+  await p.click('[data-act=edit-open-exp]'); await sleep(200);
+  await p.fill('#eox-date', ''); await p.click('#sheet [data-ok]'); await sleep(250);
+  ok(await E(id => getItem(id).openedExp === null, soyId) && (await p.textContent('.panel:has([data-act=edit-open-exp])')).includes('未標效期'), '清空 → 變成「未標效期」');
+  await p.click('#toast button'); await sleep(250);
+  ok(await E(id => getItem(id).openedExp, soyId) === d10, '再復原一次，回到 ' + d10);
   await p.goto(URL + '#/new'); await sleep(150);
   await p.click('.mode-card:has(input[name=mode][value=stock])');
   await p.click('.opt:has(input[name=f-inuse][value="0"])'); await sleep(50);

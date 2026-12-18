@@ -115,6 +115,23 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     await B.click('#sheet [data-ok]');
     ok(await A.until(d => { const it = db.items.find(i => i.name === '雞蛋'); return it.quantity === 8 && it.batches.some(b => b.exp === d && b.qty === 2); }, d40), '伴侶補貨 +2（填效期）→ 你看到 8 顆、多一批 2 顆');
 
+    console.log('修改開封中那瓶的包裝效期（v2.6）');
+    await A.goto(URL + '#/new'); await A.waitForSelector('#item-form');
+    await A.fill('[name=f-name]', '醬油'); await A.click('.unit-opt[data-unit="瓶"]');
+    await A.click('.mode-card:has(input[name=mode][value=stock])');
+    await A.fill('#f-spare', '1');
+    await A.click('#item-form button[type=submit]');
+    ok(await B.until(() => { const it = db.items.find(i => i.name === '醬油'); return it && it.inUse === 1 && !it.openedExp; }), '你新增「醬油」（開封中 1 瓶、未標效期）→ 伴侶看到');
+    const soy = await B.E(() => db.items.find(i => i.name === '醬油').id);
+    await B.goto(URL + '#/item/' + soy); await B.waitForSelector('[data-act=edit-open-exp]');
+    await B.click('[data-act=edit-open-exp]'); await B.waitForSelector('#eox-date');
+    const d60 = await B.E(() => ymd(Date.now() + 60 * 86400000));
+    await B.fill('#eox-date', d60); await B.click('#sheet [data-ok]');
+    ok(await A.until(([id, d]) => getItem(id).openedExp === d, [soy, d60]), '伴侶改包裝效期 → 你的手機同步成 ' + d60);
+    ok(await A.E(id => getItem(id).inUse === 1 && getItem(id).spare === 1, soy), '數量沒有被動到');
+    await B.click('#toast button');
+    ok(await A.until(id => !getItem(id).openedExp, soy), '伴侶按「復原」→ 你這邊也回到未標效期');
+
     console.log('填表單時不被打斷');
     await A.goto(URL + '#/edit/' + egg); await A.waitForSelector('#item-form');
     await A.fill('[name=f-loc]', '冰箱上層');

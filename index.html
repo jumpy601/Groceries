@@ -374,7 +374,7 @@ button{cursor:pointer;touch-action:manipulation}
 
 <script>
 'use strict';
-var APP_VERSION = 'v2.5';
+var APP_VERSION = 'v2.6';
 var STORE_KEY = 'pantry.v1';
 var DAY = 86400000;
 
@@ -1723,6 +1723,27 @@ function openEditOpen(id){
     });
 }
 
+// 開封中那包的包裝效期（包裝上印的，不是開封後期限）
+function openEditOpenExp(id){
+  var it = getItem(id); if (!it || !it.inUse) return;
+  openSheet('<h2>' + ic('cal') + '修改這' + esc(it.unit) + '的包裝效期</h2>' +
+    '<p class="sub">填<b>包裝上印的有效期限</b>。開封後要在幾天內用完，請用「設定開封後期限」。清空 = 未標效期。</p>' +
+    '<input class="input" type="date" id="eox-date" value="' + (it.openedExp || '') + '">' +
+    '<div class="sheet-acts" style="margin-top:14px"><button class="btn ghost" data-close>取消</button><button class="btn primary" data-ok>' + ic('check') + '儲存</button></div>',
+    function(root){
+      root.querySelector('[data-ok]').onclick = function(){ var v = root.querySelector('#eox-date').value; closeSheet(); doEditOpenExp(id, v); };
+    });
+}
+function doEditOpenExp(id, dateStr){
+  var it = getItem(id); if (!it || !it.inUse) return;
+  var exp = validYmd(dateStr) ? dateStr : null;
+  if (exp === (it.openedExp || null)){ showToast('包裝效期沒有變動'); return; }
+  var t = begin(it), from = it.openedExp || null;
+  setF(t, 'openedExp', exp);
+  var log = applyChange(it, 'editOpenExp', {}, { fromExp: from, toExp: exp }, t);
+  afterAction(it, log, '這' + it.unit + '的包裝效期改成 ' + (exp ? fmtYmd(exp) : '未標效期'));
+}
+
 // 盤點校正：直接輸入實際數量，不算消耗（減少時先扣最早到期的、增加的記成未標效期）
 function openAdjust(id){
   var it = getItem(id); if (!it) return;
@@ -1893,9 +1914,9 @@ function openNotes(it, full){
     var m = daysLeft(it.openedExp), w = warnDaysOf(it);
     if (full || m <= w){
       var earlier = dl == null || parseYmd(it.openedExp) <= dl;
-      h += noteLine(m < 0 ? 'bad' : m <= w ? 'warn' : 'mut', 'cal', '這' + esc(it.unit) + '的效期：' + (earlier && dl != null ? '<b>' + fmtYmd(it.openedExp) + '</b>' : fmtYmd(it.openedExp)) + ' · ' + leftText(m));
+      h += noteLine(m < 0 ? 'bad' : m <= w ? 'warn' : 'mut', 'cal', '這' + esc(it.unit) + '的包裝效期：' + (earlier && dl != null ? '<b>' + fmtYmd(it.openedExp) + '</b>' : fmtYmd(it.openedExp)) + ' · ' + leftText(m));
     }
-  } else if (full) h += noteLine('mut', 'cal', '這' + esc(it.unit) + '的效期：未標效期');
+  } else if (full) h += noteLine('mut', 'cal', '這' + esc(it.unit) + '的包裝效期：未標效期');
   return h;
 }
 function openedDaysText(it){
@@ -2335,7 +2356,8 @@ var ACTION_INFO = {
   emUse:      { icon: 'sos',     label: '用掉緊急' },
   discard:    { icon: 'trash',   label: '丟棄' },
   editBatch:  { icon: 'cal',     label: '改效期' },
-  editOpen:   { icon: 'cal',     label: '改開封日' }
+  editOpen:   { icon: 'cal',     label: '改開封日' },
+  editOpenExp: { icon: 'cal',    label: '改包裝效期' }
 };
 function expPart(l){
   var dated = (l.bch || []).filter(function(c){ return c.d > 0 && c.exp; }).map(function(c){ return fmtYmd(c.exp); });
@@ -2355,6 +2377,7 @@ function logLabel(l, unit){
     case 'discard': return '丟棄' + em + ' ' + l.n + ' ' + unit + '（' + (l.exp ? fmtYmd(l.exp) + ' 到期' : '未標效期') + '，不算消耗）';
     case 'editBatch': return '修改' + em + '效期：' + (l.fromExp ? fmtYmd(l.fromExp) : '未標') + ' → ' + (l.toExp ? fmtYmd(l.toExp) : '未標');
     case 'editOpen': return '開封日期改成 ' + fmtDate(l.openedAt);
+    case 'editOpenExp': return '開封中那' + unit + '的包裝效期：' + (l.fromExp ? fmtYmd(l.fromExp) : '未標') + ' → ' + (l.toExp ? fmtYmd(l.toExp) : '未標');
     case 'adjust':
       if (l.pool === 'emergency') return '緊急備品校正：' + l.emBefore + ' → ' + l.emAfter + ' ' + unit;
       return '盤點校正：' + (l.mode === 'stock' ? stateText('stock', l.before, unit) : l.before.quantity + ' ' + unit) + ' → ' + (l.mode === 'stock' ? stateText('stock', l.after, unit) : l.after.quantity + ' ' + unit);
@@ -2399,8 +2422,9 @@ function renderDetail(id){
   if (daily && it.mode === 'stock' && it.inUse){
     html += '<section class="panel"><h2>' + ic('open') + '開封中的這' + u + '</h2>' +
       noteLine('', 'clock', openedDaysText(it) + (it.openedAt ? '（' + fmtT(it.openedAt) + ' 開封）' : '')) + openNotes(it, true) +
-      '<div class="grid2" style="margin-top:12px"><button class="btn sm" data-act="edit-open" data-id="' + esc(it.id) + '">' + ic('cal', 'ic-sm') + '修改開封日期</button>' +
-      '<button class="btn sm" data-act="nav" data-id="#/edit/' + esc(it.id) + '">' + ic('edit', 'ic-sm') + '設定開封後期限</button></div></section>';
+      '<div class="grid2" style="margin-top:12px"><button class="btn sm" data-act="edit-open-exp" data-id="' + esc(it.id) + '">' + ic('cal', 'ic-sm') + '修改包裝效期</button>' +
+      '<button class="btn sm" data-act="edit-open" data-id="' + esc(it.id) + '">' + ic('clock', 'ic-sm') + '修改開封日期</button>' +
+      '<button class="btn sm" style="grid-column:1/-1" data-act="nav" data-id="#/edit/' + esc(it.id) + '">' + ic('edit', 'ic-sm') + '設定開封後期限</button></div></section>';
   }
   // 日常效期批次
   if (daily){
@@ -2830,6 +2854,7 @@ document.addEventListener('click', function(e){
       case 'batch': openBatch(id, b.dataset.bid); break;
       case 'batch-add': openAddBatch(id, 'emergency'); break;
       case 'edit-open': openEditOpen(id); break;
+      case 'edit-open-exp': openEditOpenExp(id); break;
       case 'check-toggle': ui.checked[id] = !ui.checked[id]; render(); break;
       case 'check-finish': finishCheck(); break;
       case 'filter': ui.filter = ui.filter === id ? null : id; render(); break;
