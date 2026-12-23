@@ -1,5 +1,5 @@
 // 雲端模式端對端測試（Auth＋Firestore 模擬器）：npm run test:cloud
-// 開三個瀏覽器（你、伴侶、二姊），實際操作 app
+// 開三個瀏覽器（你、家人 A 、家人 B），實際操作 app
 const { chromium } = require('playwright');
 const http = require('http');
 const fs = require('fs');
@@ -78,14 +78,14 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     ok((await A.textContent('.code-big')).trim() === code && (await A.textContent('#view')).includes('剩 7 天'), '設定頁顯示邀請碼與「剩 7 天」');
     await A.shot('settings');
 
-    console.log('伴侶用邀請碼加入');
-    const B = await phone('伴侶');
-    await signup(B, '小美', 'partner@test.com');
+    console.log('家人 A 用邀請碼加入');
+    const B = await phone('家人 A');
+    await signup(B, '小美', 'famA@test.com');
     await B.fill('#g-code', 'ZZZZZZ'); await B.click('#gate-join button[type=submit]');
     ok(await B.until(() => !document.getElementById('gate-err').hidden && /找不到這個邀請碼/.test(document.getElementById('gate-err').textContent)), '打錯邀請碼 → 「找不到這個邀請碼」');
     await B.fill('#g-code', code.toLowerCase()); await B.click('#gate-join button[type=submit]');
     ok(await B.until(() => !cloud.gate && db.items.some(i => i.name === '雞蛋')), '輸入邀請碼（小寫也可以）加入，看到同一份庫存');
-    ok(await qty(B, '雞蛋') === 8, '伴侶看到雞蛋 8 顆');
+    ok(await qty(B, '雞蛋') === 8, '家人 A 看到雞蛋 8 顆');
     ok(await A.until(() => Object.keys(cloud.house.members).length === 2), '你的手機上成員變成 2 人');
     ok(await B.E(() => batchesOf(db.items.find(i => i.name === '雞蛋'), 'daily')[0].exp) !== null, '效期批次也同步過來');
 
@@ -94,7 +94,7 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     await A.waitForSelector('.card'); await B.waitForSelector('.card');
     const egg = await A.E(() => db.items.find(i => i.name === '雞蛋').id);
     await B.click(`[data-act=consume][data-id="${egg}"]`);
-    ok(await A.until(() => db.items.find(i => i.name === '雞蛋').quantity === 7), '伴侶按「用掉」→ 你的手機自動變 7');
+    ok(await A.until(() => db.items.find(i => i.name === '雞蛋').quantity === 7), '家人 A 按「用掉」→ 你的手機自動變 7');
     ok(await A.until(id => document.querySelector(`[data-act=consume][data-id="${id}"]`).closest('.card').querySelector('.qty b').textContent === '7', egg), '你的首頁畫面也更新成 7');
     await A.goto(URL + '#/item/' + egg); await A.waitForSelector('.hist');
     ok((await A.textContent('.hist')).includes('小美'), '歷史紀錄顯示「小美」按的');
@@ -105,7 +105,7 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     ok(await A.until(() => db.items.find(i => i.name === '雞蛋').quantity === 5) && await B.until(() => db.items.find(i => i.name === '雞蛋').quantity === 5), '同時各按一次「用掉」→ 兩邊都是 5（不會互相蓋掉）');
     ok(await A.E(id => poolSum(getItem(id), 'daily') === getItem(id).quantity, egg), '效期批次的總數仍等於數量');
     await A.click('#toast button');
-    ok(await B.until(() => db.items.find(i => i.name === '雞蛋').quantity === 6), '你按「復原」→ 伴侶那邊也回到 6');
+    ok(await B.until(() => db.items.find(i => i.name === '雞蛋').quantity === 6), '你按「復原」→ 家人 A 那邊也回到 6');
 
     console.log('補貨（含效期）');
     await B.E(id => openRestock(id, { pool: 'daily' }), egg); await B.waitForSelector('#sheet [data-ok]');
@@ -113,7 +113,7 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     const d40 = await B.E(() => ymd(Date.now() + 40 * 86400000));
     await B.fill('#rs-exp input[data-i="0"]', d40); await B.$eval('#rs-exp input[data-i="0"]', el => el.dispatchEvent(new Event('change', { bubbles: true })));
     await B.click('#sheet [data-ok]');
-    ok(await A.until(d => { const it = db.items.find(i => i.name === '雞蛋'); return it.quantity === 8 && it.batches.some(b => b.exp === d && b.qty === 2); }, d40), '伴侶補貨 +2（填效期）→ 你看到 8 顆、多一批 2 顆');
+    ok(await A.until(d => { const it = db.items.find(i => i.name === '雞蛋'); return it.quantity === 8 && it.batches.some(b => b.exp === d && b.qty === 2); }, d40), '家人 A 補貨 +2（填效期）→ 你看到 8 顆、多一批 2 顆');
 
     console.log('修改開封中那瓶的包裝效期（v2.6）');
     await A.goto(URL + '#/new'); await A.waitForSelector('#item-form');
@@ -121,60 +121,60 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     await A.click('.mode-card:has(input[name=mode][value=stock])');
     await A.fill('#f-spare', '1');
     await A.click('#item-form button[type=submit]');
-    ok(await B.until(() => { const it = db.items.find(i => i.name === '醬油'); return it && it.inUse === 1 && !it.openedExp; }), '你新增「醬油」（開封中 1 瓶、未標效期）→ 伴侶看到');
+    ok(await B.until(() => { const it = db.items.find(i => i.name === '醬油'); return it && it.inUse === 1 && !it.openedExp; }), '你新增「醬油」（開封中 1 瓶、未標效期）→ 家人 A 看到');
     const soy = await B.E(() => db.items.find(i => i.name === '醬油').id);
     await B.goto(URL + '#/item/' + soy); await B.waitForSelector('[data-act=edit-open-exp]');
     await B.click('[data-act=edit-open-exp]'); await B.waitForSelector('#eox-date');
     const d60 = await B.E(() => ymd(Date.now() + 60 * 86400000));
     await B.fill('#eox-date', d60); await B.click('#sheet [data-ok]');
-    ok(await A.until(([id, d]) => getItem(id).openedExp === d, [soy, d60]), '伴侶改包裝效期 → 你的手機同步成 ' + d60);
+    ok(await A.until(([id, d]) => getItem(id).openedExp === d, [soy, d60]), '家人 A 改包裝效期 → 你的手機同步成 ' + d60);
     ok(await A.E(id => getItem(id).inUse === 1 && getItem(id).spare === 1, soy), '數量沒有被動到');
     await B.click('#toast button');
-    ok(await A.until(id => !getItem(id).openedExp, soy), '伴侶按「復原」→ 你這邊也回到未標效期');
+    ok(await A.until(id => !getItem(id).openedExp, soy), '家人 A 按「復原」→ 你這邊也回到未標效期');
 
     console.log('填表單時不被打斷');
     await A.goto(URL + '#/edit/' + egg); await A.waitForSelector('#item-form');
     await A.fill('[name=f-loc]', '冰箱上層');
     await B.goto(URL); await B.waitForSelector('.card');
     await B.click(`[data-act=consume][data-id="${egg}"]`);
-    ok(await A.until(() => db.items.find(i => i.name === '雞蛋').quantity === 7), '你在編輯時，伴侶的變動照樣同步進來');
+    ok(await A.until(() => db.items.find(i => i.name === '雞蛋').quantity === 7), '你在編輯時，家人 A 的變動照樣同步進來');
     ok(await A.inputValue('[name=f-loc]') === '冰箱上層', '正在填的欄位沒有被清掉');
     await A.click('#item-form button[type=submit]');
-    ok(await B.until(() => db.items.find(i => i.name === '雞蛋').location === '冰箱上層'), '你儲存的修改同步到伴侶');
+    ok(await B.until(() => db.items.find(i => i.name === '雞蛋').location === '冰箱上層'), '你儲存的修改同步到家人 A');
     ok(await A.E(() => db.items.find(i => i.name === '雞蛋').quantity) === 7, '儲存編輯不會把數量蓋回舊值');
 
-    console.log('二姊家完全分開');
-    const C = await phone('二姊');
-    await signup(C, '二姊', 'sister@test.com');
-    await C.fill('#g-hname', '二姊家'); await C.click('#gate-create button[type=submit]');
-    ok(await C.until(() => !cloud.gate && db.categories.length === 3), '二姊建立自己的家庭');
-    ok(await C.E(() => db.items.length) === 0, '二姊看不到我們家的物品');
-    ok(await C.E(() => db.shopping.length) === 0, '二姊看不到我們家的臨時待買項目');
-    ok(await C.E(() => cloud.house.inviteCode) !== code, '二姊有自己的邀請碼');
-    const sisterReadsUs = await C.E(hid => cloud.fs.collection('households').doc(hid).collection('items').get().then(() => 'read', e => e.code), await A.E(() => cloud.hid));
-    ok(sisterReadsUs === 'permission-denied', '二姊直接讀我們家的資料會被擋（permission-denied）');
+    console.log('家人 B 家完全分開');
+    const C = await phone('家人 B');
+    await signup(C, '家人 B', 'famB@test.com');
+    await C.fill('#g-hname', '家人 B 家'); await C.click('#gate-create button[type=submit]');
+    ok(await C.until(() => !cloud.gate && db.categories.length === 3), '家人 B 建立自己的家庭');
+    ok(await C.E(() => db.items.length) === 0, '家人 B 看不到我們家的物品');
+    ok(await C.E(() => db.shopping.length) === 0, '家人 B 看不到我們家的臨時待買項目');
+    ok(await C.E(() => cloud.house.inviteCode) !== code, '家人 B 有自己的邀請碼');
+    const famBReadsUs = await C.E(hid => cloud.fs.collection('households').doc(hid).collection('items').get().then(() => 'read', e => e.code), await A.E(() => cloud.hid));
+    ok(famBReadsUs === 'permission-denied', '家人 B 直接讀我們家的資料會被擋（permission-denied）');
 
     console.log('臨時加的，兩人同步（v2.2）');
     await B.goto(URL + '#/buy'); await B.waitForSelector('#qa-name');
     await B.fill('#qa-name', '絲瓜'); await B.fill('#qa-amt', '2 條'); await B.click('#qa-form button[type=submit]');
-    ok(await A.until(() => db.shopping.some(x => x.name === '絲瓜' && x.status === 'open')), '伴侶加「絲瓜 2 條」→ 你的手機也有');
+    ok(await A.until(() => db.shopping.some(x => x.name === '絲瓜' && x.status === 'open')), '家人 A 加「絲瓜 2 條」→ 你的手機也有');
     await A.goto(URL + '#/buy'); await A.waitForSelector('.shop-row');
     ok((await A.textContent('.shop-row')).includes('小美 加的'), '你看到是「小美 加的」');
     await A.click('[data-act=shop-done]');
-    ok(await B.until(() => db.shopping.some(x => x.name === '絲瓜' && x.status === 'bought')), '你打勾 → 伴侶那邊變成已買到');
+    ok(await B.until(() => db.shopping.some(x => x.name === '絲瓜' && x.status === 'bought')), '你打勾 → 家人 A 那邊變成已買到');
     await B.goto(URL + '#/buy'); await B.waitForSelector('.shop-row.done');
-    ok((await B.textContent('.shop-row.done')).includes('小明 買到了'), '伴侶看到「✓ 小明 買到了」');
+    ok((await B.textContent('.shop-row.done')).includes('小明 買到了'), '家人 A 看到「✓ 小明 買到了」');
     await B.click('.shop-row.done [data-act=shop-del]');
-    ok(await A.until(() => !db.shopping.some(x => x.name === '絲瓜')), '伴侶按 ✕ 刪掉已買到的絲瓜 → 你那邊也消失');
+    ok(await A.until(() => !db.shopping.some(x => x.name === '絲瓜')), '家人 A 按 ✕ 刪掉已買到的絲瓜 → 你那邊也消失');
     await B.E(id => addShop('雞蛋', '', id), egg);
-    ok(await A.until(() => db.shopping.some(x => x.name === '雞蛋' && x.status === 'open')), '伴侶把雞蛋「加到待買」');
+    ok(await A.until(() => db.shopping.some(x => x.name === '雞蛋' && x.status === 'open')), '家人 A 把雞蛋「加到待買」');
     await A.goto(URL); await A.waitForSelector(`[data-act=add][data-id="${egg}"]`);
     await A.click(`[data-act=add][data-id="${egg}"]`);
-    ok(await B.until(() => db.shopping.some(x => x.name === '雞蛋' && x.status === 'bought')), '你在首頁入庫 → 伴侶的待買清單裡雞蛋也打勾了');
+    ok(await B.until(() => db.shopping.some(x => x.name === '雞蛋' && x.status === 'bought')), '你在首頁入庫 → 家人 A 的待買清單裡雞蛋也打勾了');
     await B.E(id => { const it = getItem(id); it.snoozed = true; persist(); }, egg);
     ok(await A.until(id => getItem(id).snoozed === true, egg), '「這次先不補」也會同步');
     await A.E(id => { const t = begin(getItem(id)); bAdd(t, 'daily', 1, null); applyChange(getItem(id), 'add', { dQty: 1 }, null, t); }, egg);
-    ok(await B.until(id => getItem(id).snoozed === false, egg), '你入庫後，伴侶那邊也自動恢復提醒');
+    ok(await B.until(id => getItem(id).snoozed === false, egg), '你入庫後，家人 A 那邊也自動恢復提醒');
 
     console.log('重新整理、離線快取');
     await B.reload();
@@ -183,8 +183,8 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     console.log('暱稱、家庭名稱');
     await B.goto(URL + '#/settings'); await B.waitForSelector('#s-myname');
     await B.fill('#s-myname', '美美'); await B.click('[data-act=my-name]');
-    ok(await A.until(() => Object.values(cloud.house.members).includes('美美')), '伴侶改暱稱 → 你這邊看到「美美」');
-    ok(!(await B.$('[data-act=member-remove]')), '伴侶（不是建立者）沒有「移出」按鈕');
+    ok(await A.until(() => Object.values(cloud.house.members).includes('美美')), '家人 A 改暱稱 → 你這邊看到「美美」');
+    ok(!(await B.$('[data-act=member-remove]')), '家人 A（不是建立者）沒有「移出」按鈕');
 
     console.log('換邀請碼、移出成員');
     await A.goto(URL + '#/settings'); await A.waitForSelector('[data-act=invite-new]');
@@ -195,8 +195,8 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     await D.fill('#g-code', code); await D.click('#gate-join button[type=submit]');
     ok(await D.until(() => !document.getElementById('gate-err').hidden), '舊邀請碼換掉後就不能用了');
     await A.click('[data-act=member-remove]'); await A.click('#sheet [data-ok]');
-    ok(await B.until(() => cloud.gate === 'household'), '你把伴侶移出 → 伴侶回到「建立或加入家庭」');
-    ok((await B.textContent('#gate')).includes('你已經不在「我們家」這個家庭了'), '伴侶看到說明');
+    ok(await B.until(() => cloud.gate === 'household'), '你把家人 A 移出 → 家人 A 回到「建立或加入家庭」');
+    ok((await B.textContent('#gate')).includes('你已經不在「我們家」這個家庭了'), '家人 A 看到說明');
     ok(await B.E(() => db.items.length) === 0, '被移出後畫面上沒有我們家的資料');
 
     console.log('登出、忘記密碼');
