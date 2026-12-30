@@ -325,6 +325,7 @@ button{cursor:pointer;touch-action:manipulation}
 .b-row small.mut{color:var(--muted)}
 .check-banner{display:flex;align-items:center;gap:12px;border-radius:var(--radius);padding:14px 16px;margin:0 0 16px;background:var(--card);box-shadow:var(--shadow)}
 .check-banner.due{background:#FBEDE8}
+.check-bottom{margin-top:18px}
 .check-banner .grow{flex:1;min-width:0;font-size:14px;color:var(--ink2)}
 .check-banner .grow b{display:block;font-weight:400;font-size:17px;color:var(--ink)}
 .check-banner.due .grow b{color:var(--red)}
@@ -374,7 +375,7 @@ button{cursor:pointer;touch-action:manipulation}
 
 <script>
 'use strict';
-var APP_VERSION = 'v2.6';
+var APP_VERSION = 'v2.7';
 var STORE_KEY = 'pantry.v1';
 var DAY = 86400000;
 
@@ -2254,8 +2255,10 @@ function checkState(){
   var s = db.settings;
   if (!s.lastCheckAt) return { due: true, never: true };
   var next = addMonths(s.lastCheckAt, s.checkMonths), left = daysUntil(next);
-  return { due: left <= 0, next: next, left: left };
+  return { due: left <= 0, next: next, left: left, soon: left <= CHECK_SOON_DAYS };
 }
+// 離下次檢查超過這麼多天，檢查卡片就放到緊急頁最底下，不佔版面
+var CHECK_SOON_DAYS = 30;
 function checkBanner(){
   var c = checkState(), s = db.settings;
   var title = c.never ? '還沒檢查過緊急備品' : c.due ? '該檢查緊急備品了' : '下次檢查：' + fmtT(c.next);
@@ -2301,9 +2304,11 @@ function renderEmergency(){
     return html + '<div class="empty">' + artSvg('kit', 96) + '<h2>還沒有緊急備品</h2><p>例如礦泉水、乾燥飯、手電筒電池。<br>已經有的日常物品，可以在物品頁按「編輯資料」，把用途改成「日常用品，緊急包也備一份」。</p>' +
       '<button class="btn primary" data-act="nav" data-id="#/new/em">' + ic('plus') + '新增緊急備品</button></div>';
   }
-  html += checkBanner();
+  var ck = checkState(), ckTop = ck.never || ck.due || ck.soon;
+  if (ckTop) html += checkBanner();
   html += '<p class="hint">有效數量 = 還沒過期的＋未標效期的。燈號：≥ 目標是足夠、介於紅線和目標之間是未達目標、≤ 紅線是待補。</p>';
   html += list.map(emCard).join('');
+  if (!ckTop) html += '<div class="check-bottom">' + checkBanner() + '</div>';
   return html;
 }
 function renderCheck(){

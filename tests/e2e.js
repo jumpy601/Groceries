@@ -421,6 +421,28 @@ function ok(c, m){ if (c) console.log('  ✓ ' + m); else { fails++; console.log
   await p.click('#toast button'); await sleep(200);
   ok(await E(id => !getItem(id).archived, egg2), '封存也能復原');
 
+  console.log('緊急頁：檢查卡片離下次檢查還久就沉到最底（v2.7）');
+  const ckPos = async () => p.evaluate(() => {
+    const v = document.getElementById('view'), b = v.querySelector('.check-banner'), cards = v.querySelectorAll('.card');
+    if (!b || !cards.length) return 'none';
+    return (b.compareDocumentPosition(cards[0]) & Node.DOCUMENT_POSITION_FOLLOWING) ? 'top' : 'bottom';
+  });
+  await E(() => { db.settings.lastCheckAt = null; persist(); });
+  await p.goto(URL + '#/emergency'); await sleep(250);
+  ok(await ckPos() === 'top' && (await p.textContent('.check-banner')).includes('還沒檢查過'), '從沒檢查過 → 放最上面');
+  await E(() => { db.settings.checkMonths = 6; db.settings.lastCheckAt = Date.now(); persist(); render(); }); await sleep(200);
+  ok(await ckPos() === 'bottom', '剛檢查完（剩約 6 個月）→ 沉到最底');
+  ok(await p.isVisible('.check-bottom [data-act=nav][data-id="#/check"]'), '最底下照樣有「開始檢查」可以按');
+  await shot('emergency-check-bottom');
+  await E(n => { for (let k = 0; k < 400; k++){ db.settings.lastCheckAt = Date.now() - k * 86400000; if (checkState().left === n) break; } persist(); render(); }, 31); await sleep(200);
+  ok(await E(() => checkState().left) === 31, '（設定成剩 31 天）');
+  ok(await ckPos() === 'bottom', '剩 31 天 → 還在最底');
+  await E(n => { for (let k = 0; k < 400; k++){ db.settings.lastCheckAt = Date.now() - k * 86400000; if (checkState().left === n) break; } persist(); render(); }, 30); await sleep(200);
+  ok(await E(() => checkState().left) === 30, '（設定成剩 30 天）');
+  ok(await ckPos() === 'top', '剩 30 天 → 回到最上面');
+  await E(() => { db.settings.lastCheckAt = addMonths(Date.now(), -7); persist(); render(); }); await sleep(200);
+  ok(await ckPos() === 'top' && (await p.textContent('.check-banner')).includes('該檢查'), '過期了 → 在最上面寫「該檢查緊急備品了」');
+
   await p.goto(URL); await sleep(200); await shot('home');
   await p.goto(URL + '#/emergency'); await sleep(200); await shot('emergency');
 

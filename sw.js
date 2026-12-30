@@ -1,7 +1,7 @@
 // 版本改了就會換掉舊快取
 // - 網頁本身：先試網路，3 秒沒回應或離線就用快取（訊號差時不會卡住）
 // - Firebase 程式、圖示：第一次打開就存好，之後直接用快取（版本換了才重抓）
-var CACHE = 'pantry-v2.6';
+var CACHE = 'pantry-v2.7';
 var SHELL = ['./', 'index.html', 'manifest.json', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png',
   'vendor/firebase/firebase-app-compat.js', 'vendor/firebase/firebase-auth-compat.js', 'vendor/firebase/firebase-firestore-compat.js'];
 var NAV_TIMEOUT = 3000;
