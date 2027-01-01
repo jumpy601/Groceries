@@ -208,6 +208,11 @@ function ok(c, m){ if (c) console.log('  ✓ ' + m); else { fails++; console.log
   ok(rr.sp === 2 && rr.b.length === 2 && rr.b[0][1] === d10 && rr.b[1][1] === d90, '備品 2 瓶：1 瓶沿用自動帶入的 ' + d10 + '、1 瓶改成 ' + d90);
   ok(rr.od === 10 && (await p.textContent('.card:has(h3:text("測試-醬油"))')).includes('已開封 10 天'), '開封日期 10 天前 → 卡片顯示「已開封 10 天」');
 
+  console.log('單機版沒有照片功能（v2.8）');
+  await p.goto(URL + '#/item/' + (await E(() => db.items.find(i => i.name === '測試-醬油').id))); await sleep(200);
+  ok(!(await p.$('[data-act=photo-pick]')) && !(await p.$('.ph-cap')) && !(await p.textContent('#view')).includes('拍照'), '單機版物品頁沒有「拍照」');
+  ok(await E(() => !('photos' in normalizeDb({ items: [], logs: [], categories: [], photos: { a: 'x' } }))), '匯入含照片的備份時，照片不會存進手機（單機儲存空間小）');
+
   console.log('修改開封中那瓶的包裝效期（v2.6）');
   const soyId = await E(() => db.items.find(i => i.name === '測試-醬油').id);
   await p.goto(URL + '#/item/' + soyId); await sleep(200);

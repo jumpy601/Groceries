@@ -50,7 +50,9 @@ households/{hid}                 家庭本體：名稱、settings、members{uid:
   ├ checks/{id}                  緊急備品檢查紀錄
   ├ shopping/{id}                臨時加的待買項目（成員讀寫，島只能讀）
   ├ menuWeeks/{week}_{rev}       島寫入的本週菜單（只能新增）
-  └ menuStatus/{week}_{key}      家人按的「已買到／不買了」，含 by
+  ├ menuStatus/{week}_{key}      家人按的「已買到／不買了」，含 by
+  ├ photoIdx/{itemId}            照片索引 {v, by}：哪些物品有照片（小，一直同步）（v2.8）
+  └ photos/{itemId}              照片本體 {data, w, h, v, by}：手機上壓縮過的 JPEG data URL，點開才讀（v2.8）
 ```
 
 - 一個帳號只屬於一個家庭。
@@ -120,6 +122,15 @@ households/{hid}                 家庭本體：名稱、settings、members{uid:
 | categories、items、logs、checks | 讀寫 | **只能讀** | ✗ |
 | menuWeeks | 讀、可刪舊的 | **只能新增**，並檢查欄位格式、`createdBy` 必須是自己 | ✗ |
 | menuStatus | 讀寫 | 讀 | ✗ |
+| photoIdx、photos | 讀寫（欄位固定、`by` 必須是自己、照片 ≤ 70 萬字） | ✗ | ✗ |
+
+### 物品照片（2027-01-01 確定，v2.8）
+- 不用 Cloud Storage：2026-02 起要升級付費方案（Blaze）才能用。改成在手機上縮小（長邊 720）、壓成 JPEG（約 50–80 KB），存進 Firestore。
+- 每個物品 1 張；首頁和緊急頁的卡片上是收起來的「照片」膠囊，點了才展開、才下載。
+- 只有雲端版有；單機版的儲存空間太小（約 5 MB）。
+- 匯出備份包含照片（`photos: {itemId: {data, w, h}}`）；匯入時寫回雲端。`normalizeDb` 會拿掉 `photos`，照片不會混進庫存資料或單機儲存。
+- 島帳號看不到照片。
+- 照片的同步跟庫存分開：安全規則還沒更新時，照片讀不到，但庫存照常（有模擬器測試）。
 
 ### 金鑰與註冊
 - 網頁裡會有 Firebase 的設定值（apiKey、projectId）。這是 Firebase 刻意設計成可以公開的，**不是島的金鑰**。真正的保護靠的是安全規則。

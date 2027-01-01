@@ -326,6 +326,11 @@ button{cursor:pointer;touch-action:manipulation}
 .check-banner{display:flex;align-items:center;gap:12px;border-radius:var(--radius);padding:14px 16px;margin:0 0 16px;background:var(--card);box-shadow:var(--shadow)}
 .check-banner.due{background:#FBEDE8}
 .check-bottom{margin-top:18px}
+.ph-cap{display:inline-flex;align-items:center;gap:6px;margin-top:10px;border:0;border-radius:99px;padding:5px 12px;background:var(--soft);color:var(--ink2);font:inherit;font-size:13px;cursor:pointer}
+.ph-cap .ph-arrow{font-size:11px;opacity:.7}
+.ph-box{margin-top:10px;border-radius:var(--radius-sm);overflow:hidden;background:var(--soft);text-align:center}
+.ph-box img{display:block;width:100%;height:auto;max-height:360px;object-fit:contain}
+.ph-box p{margin:0;padding:18px 12px;font-size:13px;color:var(--muted)}
 .check-banner .grow{flex:1;min-width:0;font-size:14px;color:var(--ink2)}
 .check-banner .grow b{display:block;font-weight:400;font-size:17px;color:var(--ink)}
 .check-banner.due .grow b{color:var(--red)}
@@ -375,7 +380,7 @@ button{cursor:pointer;touch-action:manipulation}
 
 <script>
 'use strict';
-var APP_VERSION = 'v2.7';
+var APP_VERSION = 'v2.8';
 var STORE_KEY = 'pantry.v1';
 var DAY = 86400000;
 
@@ -414,6 +419,7 @@ function leftText(n){ return n < 0 ? '已過 ' + (-n) + ' 天' : n === 0 ? '就�
 
 /* ================= 圖示（狀態與操作） ================= */
 var ICONS = {
+  camera: '<path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2.2l1.4-2h5.8l1.4 2h2.2A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"/><circle cx="12" cy="13" r="3.2"/>',
   home: '<path d="M4 11l8-7 8 7v8.5a1.5 1.5 0 0 1-1.5 1.5H14v-6h-4v6H5.5A1.5 1.5 0 0 1 4 19.5z"/>',
   cart: '<path d="M3 4h2.2l2.1 10.1a1.6 1.6 0 0 0 1.6 1.3h8.5a1.6 1.6 0 0 0 1.5-1.1L21 8H6.1"/><circle cx="9.5" cy="19.5" r="1.4"/><circle cx="17" cy="19.5" r="1.4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -568,6 +574,7 @@ function freshDb(){
 function normalizeDb(d){
   if (!d || typeof d !== 'object') return freshDb();
   d.version = 2;
+  delete d.photos;
   d.categories = Array.isArray(d.categories) ? d.categories : [];
   d.items = Array.isArray(d.items) ? d.items : [];
   d.logs = Array.isArray(d.logs) ? d.logs : [];
@@ -635,7 +642,8 @@ var CLOUD = (!!FIREBASE_CONFIG.apiKey && location.protocol !== 'file:') || EMU;
 var cloud = {
   auth: null, fs: null, user: null, profile: null, hid: null, house: null,
   gate: 'loading', err: '', notice: '', ready: false, unsubs: [], pendingRender: false,
-  cache: {}, loaded: {}, synced: {}, known: {}
+  cache: {}, loaded: {}, synced: {}, known: {},
+  photoIdx: {}, photoData: {}, photoErr: false
 };
 var COLS = ['categories', 'items', 'logs', 'checks', 'shopping'];
 var CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -721,6 +729,7 @@ function stopHouse(){
   cloud.unsubs.forEach(function(f){ try { f(); } catch (e) {} });
   cloud.unsubs = []; cloud.ready = false; cloud.hid = null; cloud.house = null;
   cloud.cache = {}; cloud.loaded = {}; cloud.synced = {}; cloud.known = {};
+  cloud.photoIdx = {}; cloud.photoData = {}; cloud.photoErr = false;
 }
 function setGate(g, notice){ cloud.gate = g; if (notice !== undefined) cloud.notice = notice; cloud.err = ''; render(); }
 
@@ -760,7 +769,7 @@ function startHouse(hid){
     var d = snap.exists ? snap.data() : null;
     if (!d || !d.members || !d.members[cloud.user.uid]){ kickedOut(d); return; }
     cloud.house = d;
-    if (first){ first = false; listenCols(); }
+    if (first){ first = false; listenCols(); listenPhotos(); }
     onData();
   }, function(e){ if (e && e.code === 'permission-denied') kickedOut(cloud.house); else { cloud.gate = 'error'; cloud.err = errText(e); render(); } }));
 }
@@ -1849,7 +1858,7 @@ function bindSteppers(root){
 }
 
 /* ================= 路由 ================= */
-var ui = { filter: null, cat: null, histShow: 30, checked: {}, formPreset: null };
+var ui = { filter: null, cat: null, histShow: 30, checked: {}, formPreset: null, photoOpen: {} };
 function route(){
   var h = location.hash || '#/';
   var p = h.replace(/^#\/?/, '').split('/');
@@ -1950,7 +1959,7 @@ function cardHtml(it){
     '<div class="card-top" data-open="' + esc(it.id) + '"><div class="card-title"><h3>' + esc(it.name) + '</h3>' +
     '<div class="meta">' + (it.location ? ic('pin', 'ic-sm') + esc(it.location) + ' · ' : '') + (it.mode === 'stock' ? '備品紅線 ' : '紅線 ') + it.redLine + '</div></div>' + pill(st, snz ? '暫不補' : null) + '</div>' +
     (it.mode === 'stock' ? stockBody(it) + openNotes(it, false) : countBody(it)) +
-    (snz ? noteLine('mut', 'cart', '這次先不補 · 補貨或入庫後恢復提醒') : '') + dailyExpNote(it) + emLine(it) + '</article>';
+    (snz ? noteLine('mut', 'cart', '這次先不補 · 補貨或入庫後恢復提醒') : '') + dailyExpNote(it) + emLine(it) + photoCapsule(it) + '</article>';
 }
 function byStatusThenName(a, b){
   var d = STATUS[statusOf(a)].rank - STATUS[statusOf(b)].rank;
@@ -2292,7 +2301,7 @@ function emCard(it){
   return '<article class="card st-' + st + '"><div class="card-top" data-open="' + esc(it.id) + '"><div class="card-title"><h3>' + esc(it.name) + '</h3>' +
     '<div class="meta">' + esc(cat ? cat.name : '未分類') + (it.location ? ' · ' + ic('pin', 'ic-sm') + esc(it.location) : '') + (hasDaily(it) ? '' : ' · 只放緊急包') + '</div></div>' + pill(st, EM_LABEL[st]) + '</div>' +
     '<div class="em-count" data-open="' + esc(it.id) + '">有效 <b>' + e.eff + '</b>／目標 ' + it.emergency.target + ' ' + esc(it.unit) + ' · 紅線 ' + it.emergency.redLine + '</div>' +
-    emWarnNotes(it) + batchChips(it, 'emergency', 4) + emActs(it) + '</article>';
+    emWarnNotes(it) + batchChips(it, 'emergency', 4) + emActs(it) + photoCapsule(it) + '</article>';
 }
 function renderEmergency(){
   var list = activeItems().filter(hasEm).sort(function(a, b){
@@ -2410,6 +2419,170 @@ function batchRows(it, pool){
       '<button class="mini" data-act="batch" data-id="' + esc(it.id) + '" data-bid="' + esc(b.id) + '" aria-label="修改這批">' + ic('edit', 'ic-sm') + '</button></div>';
   }).join('');
 }
+/* ================= 物品照片（雲端版才有） =================
+ * photoIdx/{物品代碼} {v, by}：小小的索引，一直同步，用來知道哪些物品有照片
+ * photos/{物品代碼} {data, w, h, v, by}：在手機上縮小壓縮過的 JPEG（data URL），點開膠囊才讀
+ * 照片的同步跟庫存分開：讀不到照片（例如安全規則還沒更新）也不影響庫存。 */
+var PHOTO_MAX = 720, PHOTO_Q = 0.72, PHOTO_LIMIT = 600000;
+function hasPhoto(id){ return CLOUD && !!cloud.photoIdx[id]; }
+function photoRef(c, id){ return colRef(c).doc(id); }
+function listenPhotos(){
+  cloud.unsubs.push(colRef('photoIdx').onSnapshot(function(snap){
+    cloud.photoErr = false;
+    snap.docChanges().forEach(function(ch){
+      if (ch.type === 'removed'){ delete cloud.photoIdx[ch.doc.id]; delete cloud.photoData[ch.doc.id]; }
+      else cloud.photoIdx[ch.doc.id] = ch.doc.data();
+    });
+    if (cloud.ready) scheduleRender();
+  }, function(){ cloud.photoErr = true; if (cloud.ready) scheduleRender(); }));
+}
+function loadPhoto(id){
+  var idx = cloud.photoIdx[id], c = cloud.photoData[id];
+  if (!idx || (c && c.v === idx.v)) return;
+  cloud.photoData[id] = { v: idx.v, loading: true, data: c && c.data };
+  photoRef('photos', id).get().then(function(snap){
+    var d = snap.exists ? snap.data() : null;
+    cloud.photoData[id] = d && typeof d.data === 'string' && d.data.indexOf('data:image/') === 0 ? { v: idx.v, data: d.data } : { v: idx.v, err: '找不到這張照片' };
+    scheduleRender();
+  }, function(e){
+    cloud.photoData[id] = { v: idx.v, err: navigator.onLine === false ? '離線中，這張照片連上網路後才看得到' : '照片讀不到：' + errText(e) };
+    scheduleRender();
+  });
+}
+function photoBox(id){
+  loadPhoto(id);
+  var c = cloud.photoData[id] || {};
+  if (c.data) return '<div class="ph-box"><img src="' + esc(c.data) + '" alt="照片"></div>';
+  return '<div class="ph-box"><p>' + esc(c.err || '照片載入中…') + '</p></div>';
+}
+function photoCapsule(it, inPanel){
+  if (!hasPhoto(it.id)) return '';
+  var open = !!ui.photoOpen[it.id];
+  return '<button class="ph-cap" data-act="photo-toggle" data-id="' + esc(it.id) + '" aria-expanded="' + open + '">' + ic('camera', 'ic-sm') + (inPanel ? (open ? '收起照片' : '看照片') : '照片') + '<span class="ph-arrow">' + (open ? '▲' : '▼') + '</span></button>' +
+    (open ? photoBox(it.id) : '');
+}
+function photoPanel(it){
+  if (!CLOUD) return '';
+  var id = esc(it.id), has = hasPhoto(it.id);
+  var h = '<section class="panel"><h2>' + ic('camera') + '照片</h2>';
+  if (cloud.photoErr) h += '<p class="hint" style="margin:0 0 10px">照片功能還沒開通：請到 Firebase 主控台更新安全規則（設定步驟第 5 步）。其他功能不受影響。</p>';
+  if (has){
+    h += photoCapsule(it, true) + '<div class="grid2" style="margin-top:12px"><button class="btn sm" data-act="photo-pick" data-id="' + id + '">' + ic('camera', 'ic-sm') + '換一張</button>' +
+      '<button class="btn sm" data-act="photo-del" data-id="' + id + '">' + ic('trash', 'ic-sm') + '刪除照片</button></div>';
+  } else {
+    h += '<p class="hint" style="margin:0 0 10px">類似的東西太多時，拍一張方便認。照片會縮小後存起來，家人也看得到。</p>' +
+      '<button class="btn sm block" data-act="photo-pick" data-id="' + id + '">' + ic('camera', 'ic-sm') + '拍照或選照片</button>';
+  }
+  return h + '</section>';
+}
+function togglePhoto(id){
+  ui.photoOpen[id] = !ui.photoOpen[id];
+  var c = cloud.photoData[id];
+  if (ui.photoOpen[id] && c && c.err) delete cloud.photoData[id]; // 上次讀不到：再點一次就重試
+  render();
+}
+function pickPhoto(id){
+  if (!CLOUD || !cloud.ready) return;
+  var inp = document.getElementById('photo-file');
+  if (!inp){ inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.id = 'photo-file'; inp.hidden = true; document.body.appendChild(inp); }
+  inp.value = '';
+  inp.onchange = function(){
+    var f = inp.files && inp.files[0]; if (!f) return;
+    showToast('照片處理中…', null, 10000);
+    makePhoto(f).then(function(p){ savePhoto(id, p); }, function(e){ showToast('照片處理失敗：' + e.message, null, 5000); });
+  };
+  inp.click();
+}
+// 在手機上縮小（長邊 720）、壓成 JPEG，太大就再降畫質
+function makePhoto(file){
+  return new Promise(function(res, rej){
+    var url = URL.createObjectURL(file), img = new Image();
+    img.onload = function(){
+      URL.revokeObjectURL(url);
+      var W = img.naturalWidth, H = img.naturalHeight;
+      if (!W || !H) return rej(new Error('讀不到這張照片'));
+      var sc = Math.min(1, PHOTO_MAX / Math.max(W, H)), w = Math.max(1, Math.round(W * sc)), h = Math.max(1, Math.round(H * sc));
+      var cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+      var cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, w, h); cx.drawImage(img, 0, 0, w, h);
+      var q = PHOTO_Q, data = cv.toDataURL('image/jpeg', q);
+      while (data.length > PHOTO_LIMIT && q > 0.3){ q -= 0.15; data = cv.toDataURL('image/jpeg', q); }
+      if (data.length > PHOTO_LIMIT || data.indexOf('data:image/jpeg') !== 0) return rej(new Error('照片太大'));
+      res({ data: data, w: w, h: h });
+    };
+    img.onerror = function(){ URL.revokeObjectURL(url); rej(new Error('這個檔案不是照片，或格式不支援')); };
+    img.src = url;
+  });
+}
+function photoFail(e){
+  var denied = e && e.code === 'permission-denied';
+  showToast(denied ? '照片沒有存上去：請先到 Firebase 主控台更新安全規則（設定步驟第 5 步）' : '照片同步失敗：' + errText(e), null, 7000);
+}
+function savePhoto(id, p){
+  if (!getItem(id)) return;
+  var v = now(), by = cloud.user.uid, b = cloud.fs.batch();
+  b.set(photoRef('photos', id), { data: p.data, w: p.w, h: p.h, v: v, by: by });
+  b.set(photoRef('photoIdx', id), { v: v, by: by });
+  cloud.photoIdx[id] = { v: v, by: by }; cloud.photoData[id] = { v: v, data: p.data };
+  ui.photoOpen[id] = true;
+  b.commit().catch(function(e){
+    // 沒存上去（例如安全規則還沒更新）：畫面上也拿掉，免得以為存好了
+    if (cloud.photoIdx[id] && cloud.photoIdx[id].v === v){ delete cloud.photoIdx[id]; delete cloud.photoData[id]; scheduleRender(); }
+    photoFail(e);
+  });
+  render();
+  showToast('照片存好了（約 ' + Math.round(p.data.length * 0.75 / 1024) + ' KB）' + (navigator.onLine === false ? '，連上網路後會同步給家人' : ''), null, 3000);
+}
+function confirmDelPhoto(id){
+  var it = getItem(id); if (!it) return;
+  openConfirm({ title: '刪除「' + it.name + '」的照片？', icon: 'trash', danger: true, okText: '刪除', text: '家人的手機上也會一起刪掉。物品本身和數量不受影響。' },
+    function(){ delPhoto(id); render(); showToast('已刪除照片', null, 2500); });
+}
+function delPhoto(id, quiet){
+  var b = cloud.fs.batch();
+  b.delete(photoRef('photos', id)); b.delete(photoRef('photoIdx', id));
+  delete cloud.photoIdx[id]; delete cloud.photoData[id]; delete ui.photoOpen[id];
+  b.commit().catch(function(e){ if (!quiet) photoFail(e); });
+}
+// 匯出備份：雲端版把照片一起放進去
+function exportBackup(){
+  if (!CLOUD || !cloud.ready || !Object.keys(cloud.photoIdx).length) return exportData();
+  showToast('正在整理照片…', null, 15000);
+  buildBackup().then(function(r){
+    exportData(r.data);
+    if (r.missing) setTimeout(function(){ showToast('有 ' + r.missing + ' 張照片這支手機還沒下載過（離線中），沒有放進備份', null, 6000); }, 3200);
+  }, function(e){ showToast('照片讀不到，備份裡先不放照片（' + errText(e) + '）', null, 6000); exportData(); });
+}
+function buildBackup(){
+  return colRef('photos').get().then(function(snap){
+    var ph = {}, n = 0;
+    snap.forEach(function(doc){
+      var d = doc.data();
+      if (getItem(doc.id) && d && typeof d.data === 'string' && d.data.indexOf('data:image/') === 0){ ph[doc.id] = { data: d.data, w: d.w || 0, h: d.h || 0 }; n++; }
+    });
+    var want = Object.keys(cloud.photoIdx).filter(function(id){ return getItem(id); }).length;
+    return { data: Object.assign({}, db, { photos: ph }), missing: Math.max(0, want - n) };
+  });
+}
+// 匯入備份：把備份裡的照片寫回雲端（只寫備份裡有的物品）
+function restorePhotos(photos){
+  var by = cloud.user.uid, v = now(), ops = [];
+  Object.keys(photos).forEach(function(id){
+    var p = photos[id];
+    if (!getItem(id) || !p || typeof p.data !== 'string' || p.data.indexOf('data:image/') !== 0 || p.data.length > PHOTO_LIMIT) return;
+    ops.push(function(b){
+      b.set(photoRef('photos', id), { data: p.data, w: toInt(p.w, 0), h: toInt(p.h, 0), v: v, by: by });
+      b.set(photoRef('photoIdx', id), { v: v, by: by });
+    });
+    cloud.photoIdx[id] = { v: v, by: by }; cloud.photoData[id] = { v: v, data: p.data };
+  });
+  for (var i = 0; i < ops.length; i += 10){
+    var b = cloud.fs.batch();
+    ops.slice(i, i + 10).forEach(function(op){ op(b); });
+    b.commit().catch(photoFail);
+  }
+  return ops.length;
+}
+
 function renderDetail(id){
   var it = getItem(id);
   if (!it) return '<header class="sub-head"><button class="icon-btn" data-act="back" aria-label="返回">' + ic('back') + '</button><h1>找不到物品</h1></header><div class="empty"><p>這個物品可能已經被刪除。</p></div>';
@@ -2422,6 +2595,7 @@ function renderDetail(id){
     (it.location ? '<div>' + ic('pin', 'ic-sm') + esc(it.location) + '</div>' : '') + '</div></div>' +
     (daily ? (it.mode === 'stock' ? stockBody(it) : countBody(it)) +
       '<p class="rl-line">' + (it.mode === 'stock' ? '備品紅線 ' + it.redLine + '：備品 ≤ ' + it.redLine + ' ' + u + ' 時加入待買清單' : '紅線 ' + it.redLine + '：數量 ≤ ' + it.redLine + ' ' + u + ' 時加入待買清單') + '</p>' : '') + '</section>';
+  html += photoPanel(it);
 
   // 開封資訊
   if (daily && it.mode === 'stock' && it.inUse){
@@ -2832,9 +3006,13 @@ function importData(file){
     var data;
     try { data = JSON.parse(reader.result); } catch (e) { showToast('這不是有效的備份檔（' + e.message + '）'); return; }
     if (!data || !Array.isArray(data.items) || !Array.isArray(data.logs) || !Array.isArray(data.categories)){ showToast('備份檔格式不對：缺少 items / logs / categories'); return; }
+    var photos = data.photos && typeof data.photos === 'object' ? data.photos : null;
+    delete data.photos;
     openConfirm({ title: '用備份取代目前資料？', icon: 'upload', danger: true, okText: '取代',
       text: '備份裡有 ' + data.items.length + ' 項物品、' + data.logs.length + ' 筆紀錄。<br>目前' + (CLOUD ? '家庭裡' : '手機上') + '的 ' + db.items.length + ' 項物品和所有紀錄會被<b>完全取代</b>' + (CLOUD ? '，家人也會看到' : '') + '，建議先匯出目前的資料。' },
-      function(){ hideToast(); db = normalizeDb(data); persist(); ui.cat = null; ui.filter = null; go('#/'); showToast('已匯入備份', null, 2500); });
+      function(){ hideToast(); db = normalizeDb(data); persist(); ui.cat = null; ui.filter = null; go('#/');
+        var n = CLOUD && photos ? restorePhotos(photos) : 0;
+        showToast('已匯入備份' + (n ? '（含 ' + n + ' 張照片）' : ''), null, 2500); });
   };
   reader.readAsText(file);
 }
@@ -2860,6 +3038,9 @@ document.addEventListener('click', function(e){
       case 'batch-add': openAddBatch(id, 'emergency'); break;
       case 'edit-open': openEditOpen(id); break;
       case 'edit-open-exp': openEditOpenExp(id); break;
+      case 'photo-toggle': togglePhoto(id); break;
+      case 'photo-pick': pickPhoto(id); break;
+      case 'photo-del': confirmDelPhoto(id); break;
       case 'check-toggle': ui.checked[id] = !ui.checked[id]; render(); break;
       case 'check-finish': finishCheck(); break;
       case 'filter': ui.filter = ui.filter === id ? null : id; render(); break;
@@ -2877,7 +3058,7 @@ document.addEventListener('click', function(e){
       case 'purge':
         openConfirm({ title: '永久刪除「' + getItem(id).name + '」？', icon: 'trash', danger: true, okText: '永久刪除',
           text: '物品和它的 ' + itemLogs(id).length + ' 筆歷史紀錄都會刪除，無法復原。' },
-          function(){ var nm = getItem(id).name; db.items = db.items.filter(function(x){ return x.id !== id; }); db.logs = db.logs.filter(function(l){ return l.itemId !== id; }); hideToast(); persist(); render(); showToast('已永久刪除「' + nm + '」', null, 2500); });
+          function(){ var nm = getItem(id).name; db.items = db.items.filter(function(x){ return x.id !== id; }); db.logs = db.logs.filter(function(l){ return l.itemId !== id; }); if (hasPhoto(id)) delPhoto(id, true); hideToast(); persist(); render(); showToast('已永久刪除「' + nm + '」', null, 2500); });
         break;
       case 'tour': openTour(); break;
       case 'shop-done': shopDone(id); break;
@@ -2891,7 +3072,7 @@ document.addEventListener('click', function(e){
       case 'cat-edit': openCatEditor(id); break;
       case 'cat-up': moveCat(id, -1); break;
       case 'cat-down': moveCat(id, 1); break;
-      case 'export': exportData(); break;
+      case 'export': exportBackup(); break;
       case 'house-name': doHouseName(document.getElementById('s-hname').value.trim()); break;
       case 'my-name': doRename(document.getElementById('s-myname').value.trim()); break;
       case 'invite-share': shareInvite(); break;

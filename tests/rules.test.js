@@ -125,11 +125,35 @@ const no = (n, p) => check(n, p, false);
   await no('家人 B 讀不到我們的臨時項目', famB.collection(`households/${H}/shopping`).get());
   await no('家人 B 不能寫我們的臨時項目', famB.doc(`households/${H}/shopping/s4`).set({ name: 'x' }));
 
+  console.log('物品照片（v2.8）');
+  const pic = (by, extra) => Object.assign({ data: 'data:image/jpeg;base64,AAAA', w: 10, h: 10, v: Date.now(), by }, extra || {});
+  await ok('成員存照片', famA.doc(`households/${H}/photos/a1`).set(pic('famA')));
+  await ok('成員存照片索引', famA.doc(`households/${H}/photoIdx/a1`).set({ v: Date.now(), by: 'famA' }));
+  await ok('另一個成員看得到照片', me.doc(`households/${H}/photos/a1`).get());
+  await ok('另一個成員看得到照片索引', me.collection(`households/${H}/photoIdx`).get());
+  await ok('另一個成員換一張照片', me.doc(`households/${H}/photos/a1`).set(pic('me')));
+  await no('照片的 by 不能冒充別人', me.doc(`households/${H}/photos/a1`).set(pic('famA')));
+  await no('照片索引的 by 不能冒充別人', me.doc(`households/${H}/photoIdx/a1`).set({ v: 1, by: 'famA' }));
+  await no('照片不能夾帶多的欄位', me.doc(`households/${H}/photos/a1`).set(pic('me', { admin: true })));
+  await no('照片索引不能夾帶多的欄位', me.doc(`households/${H}/photoIdx/a1`).set({ v: 1, by: 'me', data: 'x' }));
+  await no('照片太大（超過 70 萬字）會被擋', me.doc(`households/${H}/photos/a2`).set(pic('me', { data: 'x'.repeat(700001) })));
+  await no('島看不到照片', island.doc(`households/${H}/photos/a1`).get());
+  await no('島看不到照片索引', island.collection(`households/${H}/photoIdx`).get());
+  await no('島不能存照片', island.doc(`households/${H}/photos/a3`).set(pic('island')));
+  await no('家人 B 看不到我們的照片', famB.doc(`households/${H}/photos/a1`).get());
+  await no('家人 B 不能存照片到我們家', famB.doc(`households/${H}/photos/a4`).set(pic('famB')));
+  await no('沒登入看不到照片', anon.doc(`households/${H}/photos/a1`).get());
+  await ok('成員刪除照片', me.doc(`households/${H}/photos/a1`).delete());
+  await ok('成員刪除照片索引', me.doc(`households/${H}/photoIdx/a1`).delete());
+  await famA.doc(`households/${H}/photos/a5`).set(pic('famA'));
+
   console.log('移除成員');
   await ok('建立者移除家人 A', me.doc('households/' + H).update({ members: { me: '小明' } }));
   await no('被移除後讀不到家庭', famA.doc('households/' + H).get());
   await no('被移除後讀不到物品', famA.collection(`households/${H}/items`).get());
   await no('被移除後不能寫物品', famA.doc(`households/${H}/items/a1`).update({ name: 'z' }));
+  await no('被移除後看不到照片', famA.doc(`households/${H}/photos/a5`).get());
+  await no('被移除後不能存照片', famA.doc(`households/${H}/photos/a6`).set(pic('famA')));
 
   await env.cleanup();
   console.log(fails ? `\n${fails} 項失敗（${passes} 項通過）` : `\n全部通過（${passes} 項）`);

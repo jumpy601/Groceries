@@ -176,6 +176,68 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     await A.E(id => { const t = begin(getItem(id)); bAdd(t, 'daily', 1, null); applyChange(getItem(id), 'add', { dQty: 1 }, null, t); }, egg);
     ok(await B.until(id => getItem(id).snoozed === false, egg), '你入庫後，家人 A 那邊也自動恢復提醒');
 
+    console.log('物品照片：安全規則還沒更新時，其他功能照常（v2.8）');
+    const RULES = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
+    const OLD_RULES = RULES.replace(/\n\s*\/\/ 物品照片（每個物品一張[\s\S]*?match \/photos\/\{id\} \{[\s\S]*?\n      \}\n/, '\n');
+    const setRules = src => fetch('http://127.0.0.1:8080/emulator/v1/projects/demo-pantry:securityRules', { method: 'PUT', body: JSON.stringify({ rules: { files: [{ name: 'firestore.rules', content: src }] } }) }).then(r => r.ok);
+    ok(!/photo/.test(OLD_RULES) && OLD_RULES.length < RULES.length && await setRules(OLD_RULES), '模擬「還沒貼新規則」：換回沒有照片的舊規則');
+    await A.reload();
+    ok(await A.until(() => !cloud.gate && db.items.some(i => i.name === '雞蛋')), '舊規則下 app 照常打開、看得到庫存');
+    ok(await A.until(() => cloud.photoErr === true), '照片讀不到（被規則擋下）');
+    await A.goto(URL + '#/item/' + egg); await A.waitForSelector('[data-act=photo-pick]');
+    ok((await A.textContent('#view')).includes('照片功能還沒開通'), '物品頁提示「照片功能還沒開通」，說明要更新規則');
+    const bigPng = Buffer.from(await A.E(() => {
+      const c = document.createElement('canvas'); c.width = 2000; c.height = 1500; const x = c.getContext('2d');
+      const g = x.createLinearGradient(0, 0, 2000, 1500); g.addColorStop(0, '#c33'); g.addColorStop(1, '#36c'); x.fillStyle = g; x.fillRect(0, 0, 2000, 1500);
+      for (let i = 0; i < 400; i++){ x.fillStyle = 'hsl(' + (i * 37 % 360) + ',70%,55%)'; x.fillRect((i * 97) % 2000, (i * 53) % 1500, 80, 80); }
+      return c.toDataURL('image/png').split(',')[1];
+    }), 'base64');
+    let [fc] = await Promise.all([A.waitForEvent('filechooser'), A.click('[data-act=photo-pick]')]);
+    await fc.setFiles({ name: 'egg.png', mimeType: 'image/png', buffer: bigPng });
+    ok(await A.until(() => /更新安全規則/.test(document.getElementById('toast').textContent)), '舊規則下存照片 → 提示要更新安全規則');
+    ok(await A.until(id => !cloud.photoIdx[id] && !document.querySelector('.ph-cap'), egg), '沒存上去的照片不會留在畫面上');
+    await B.goto(URL); await B.waitForSelector('.card');
+    const q0 = await qty(B, '雞蛋');
+    await A.goto(URL); await A.waitForSelector('.card');
+    await A.click(`[data-act=consume][data-id="${egg}"]`);
+    ok(await B.until(q => db.items.find(i => i.name === '雞蛋').quantity === q - 1, q0), '舊規則下「用掉」照樣同步給家人 A');
+    await A.click('#toast button');
+    ok(await B.until(q => db.items.find(i => i.name === '雞蛋').quantity === q, q0), '復原也照常');
+    ok(await setRules(RULES), '換回新規則（等於貼好了）');
+    await A.reload(); await B.reload();
+    ok(await A.until(() => !cloud.gate && cloud.photoErr === false) && await B.until(() => !cloud.gate && cloud.photoErr === false), '更新規則、重新打開後，照片功能恢復');
+
+    console.log('物品照片（v2.8）');
+    await A.goto(URL + '#/item/' + egg); await A.waitForSelector('[data-act=photo-pick]');
+    ok((await A.textContent('#view')).includes('拍照或選照片') && !(await A.textContent('#view')).includes('還沒開通'), '物品頁有「拍照或選照片」');
+    [fc] = await Promise.all([A.waitForEvent('filechooser'), A.click('[data-act=photo-pick]')]);
+    await fc.setFiles({ name: 'egg.png', mimeType: 'image/png', buffer: bigPng });
+    ok(await A.until(() => { const i = document.querySelector('.ph-box img'); return i && i.complete && i.naturalWidth > 0; }), '選好照片 → 物品頁直接展開顯示');
+    const meta = await A.E(id => { const d = cloud.photoData[id].data, i = document.querySelector('.ph-box img'); return { len: d.length, jpeg: d.startsWith('data:image/jpeg'), w: i.naturalWidth, h: i.naturalHeight }; }, egg);
+    ok(meta.jpeg && meta.w === 720 && meta.h === 540, '原本 2000×1500 → 縮小成 720×540 的 JPEG（' + meta.w + '×' + meta.h + '）');
+    ok(meta.len < 600000, '照片大小約 ' + Math.round(meta.len * 0.75 / 1024) + ' KB，在上限內');
+    ok(await A.E(() => Promise.race([cloud.fs.waitForPendingWrites().then(() => true), new Promise(r => setTimeout(() => r(false), 10000))])), '照片已經上傳');
+    await A.shot('photo-item');
+    ok(await B.until(id => !!document.querySelector(`.ph-cap[data-id="${id}"]`), egg), '家人 A 首頁的雞蛋卡片出現「照片」膠囊');
+    ok(!(await B.$('.ph-box')), '膠囊預設收起來，不佔畫面');
+    ok((await B.$$('.ph-cap')).length === 1, '沒有照片的物品不顯示膠囊');
+    await B.click(`.ph-cap[data-id="${egg}"]`);
+    ok(await B.until(() => { const i = document.querySelector('.ph-box img'); return i && i.complete && i.naturalWidth === 720; }), '點一下膠囊 → 展開看到照片');
+    await B.shot('photo-card');
+    await B.click(`.ph-cap[data-id="${egg}"]`);
+    ok(!(await B.$('.ph-box')), '再點一下收起來');
+    const famBPhoto = await C.E(hid => cloud.fs.collection('households').doc(hid).collection('photos').get().then(() => 'read', e => e.code), await A.E(() => cloud.hid));
+    ok(famBPhoto === 'permission-denied', '家人 B（別的家庭）讀不到我們的照片');
+    const bk = await A.E(() => buildBackup().then(r => { window.__bkPhotos = r.data.photos; return { n: Object.keys(r.data.photos).length, missing: r.missing }; }));
+    ok(bk.n === 1 && bk.missing === 0, '匯出備份時照片一起放進去');
+    ok(await A.E(() => !('photos' in db) && !('photos' in normalizeDb({ items: [], logs: [], categories: [], photos: { x: 1 } }))), '照片不會混進庫存資料');
+    await B.goto(URL + '#/item/' + egg); await B.waitForSelector('[data-act=photo-del]');
+    await B.click('[data-act=photo-del]'); await B.click('#sheet [data-ok]');
+    ok(await A.until(id => !cloud.photoIdx[id], egg), '家人 A 刪除照片 → 你那邊也沒了');
+    ok(await A.E(id => getItem(id).quantity > 0, egg), '刪照片不影響物品和數量');
+    ok(await A.E(() => restorePhotos(window.__bkPhotos)) === 1, '匯入備份時把照片寫回去');
+    ok(await B.until(id => !!cloud.photoIdx[id], egg), '家人 A 那邊也看到照片回來了');
+
     console.log('重新整理、離線快取');
     await B.reload();
     ok(await B.until(() => !cloud.gate && db.items.some(i => i.name === '雞蛋')), '重新整理後不用重新登入，資料還在');
