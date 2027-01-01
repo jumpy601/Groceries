@@ -380,7 +380,7 @@ button{cursor:pointer;touch-action:manipulation}
 
 <script>
 'use strict';
-var APP_VERSION = 'v2.8';
+var APP_VERSION = 'v2.9';
 var STORE_KEY = 'pantry.v1';
 var DAY = 86400000;
 
@@ -1866,7 +1866,7 @@ function route(){
 }
 var navDepth = 0;
 function go(h){ if (location.hash === h) render(); else { navDepth++; location.hash = h; } }
-window.addEventListener('hashchange', function(){ ui.histShow = 30; render(); document.getElementById('app-scroll').scrollTop = 0; });
+window.addEventListener('hashchange', function(){ ui.histShow = 30; ui.photoOpen = {}; render(); document.getElementById('app-scroll').scrollTop = 0; });
 
 function render(){
   var r = route(), v = document.getElementById('view');
@@ -2475,11 +2475,22 @@ function photoPanel(it){
   }
   return h + '</section>';
 }
+// 一次只開一張：點開這張時，其他張自動收起
 function togglePhoto(id){
-  ui.photoOpen[id] = !ui.photoOpen[id];
+  var open = !ui.photoOpen[id], before = capTop(id);
+  ui.photoOpen = {};
+  if (open) ui.photoOpen[id] = true;
   var c = cloud.photoData[id];
-  if (ui.photoOpen[id] && c && c.err) delete cloud.photoData[id]; // 上次讀不到：再點一次就重試
+  if (open && c && c.err) delete cloud.photoData[id]; // 上次讀不到：再點一次就重試
   render();
+  // 上面那張收起來時，畫面會往上縮；把按的這顆膠囊留在原本的位置
+  var after = capTop(id), sc = document.getElementById('app-scroll');
+  if (before != null && after != null && sc) sc.scrollTop += after - before;
+}
+function capTop(id){
+  var caps = document.querySelectorAll('.ph-cap');
+  for (var i = 0; i < caps.length; i++) if (caps[i].dataset.id === id) return caps[i].getBoundingClientRect().top;
+  return null;
 }
 function pickPhoto(id){
   if (!CLOUD || !cloud.ready) return;
@@ -2523,7 +2534,7 @@ function savePhoto(id, p){
   b.set(photoRef('photos', id), { data: p.data, w: p.w, h: p.h, v: v, by: by });
   b.set(photoRef('photoIdx', id), { v: v, by: by });
   cloud.photoIdx[id] = { v: v, by: by }; cloud.photoData[id] = { v: v, data: p.data };
-  ui.photoOpen[id] = true;
+  ui.photoOpen = {}; ui.photoOpen[id] = true;
   b.commit().catch(function(e){
     // 沒存上去（例如安全規則還沒更新）：畫面上也拿掉，免得以為存好了
     if (cloud.photoIdx[id] && cloud.photoIdx[id].v === v){ delete cloud.photoIdx[id]; delete cloud.photoData[id]; scheduleRender(); }

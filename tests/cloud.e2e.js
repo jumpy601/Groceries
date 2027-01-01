@@ -238,6 +238,34 @@ function ok(c, m){ if (c){ passes++; console.log('  ✓ ' + m); } else { fails++
     ok(await A.E(() => restorePhotos(window.__bkPhotos)) === 1, '匯入備份時把照片寫回去');
     ok(await B.until(id => !!cloud.photoIdx[id], egg), '家人 A 那邊也看到照片回來了');
 
+    console.log('照片一次只開一張（v2.9）');
+    await A.goto(URL + '#/item/' + soy); await A.waitForSelector('[data-act=photo-pick]');
+    [fc] = await Promise.all([A.waitForEvent('filechooser'), A.click('[data-act=photo-pick]')]);
+    await fc.setFiles({ name: 'soy.png', mimeType: 'image/png', buffer: bigPng });
+    ok(await B.until(([a, b]) => !!cloud.photoIdx[a] && !!cloud.photoIdx[b], [egg, soy]), '醬油也拍一張 → 家人 A 那邊兩個物品都有照片');
+    await B.goto(URL); await B.waitForSelector(`.ph-cap[data-id="${soy}"]`); await B.waitForSelector(`.ph-cap[data-id="${egg}"]`);
+    ok((await B.$$('.ph-box')).length === 0, '換頁回到首頁時，照片全部是收起來的');
+    await B.click(`.ph-cap[data-id="${soy}"]`);
+    ok(await B.until(() => { const i = document.querySelector('.ph-box img'); return i && i.complete && i.naturalWidth > 0; }), '點開醬油的照片');
+    await B.E(() => { document.getElementById('view').style.paddingBottom = '2400px'; }); // 模擬物品很多、畫面很長
+    await B.$eval(`.ph-cap[data-id="${egg}"]`, el => el.scrollIntoView({ block: 'center' }));
+    const eggTop = await B.E(id => [...document.querySelectorAll('.ph-cap')].find(c => c.dataset.id === id).getBoundingClientRect().top, egg);
+    await B.click(`.ph-cap[data-id="${egg}"]`);
+    ok(await B.until(id => document.querySelectorAll('.ph-box').length === 1 && document.querySelector(`.ph-cap[data-id="${id}"]`).getAttribute('aria-expanded') === 'true', egg), '再點開雞蛋的照片 → 醬油的自動收起，畫面上只有一張');
+    const eggTop2 = await B.E(id => [...document.querySelectorAll('.ph-cap')].find(c => c.dataset.id === id).getBoundingClientRect().top, egg);
+    ok(Math.abs(eggTop2 - eggTop) < 3, '上面那張收起來時，按的這顆膠囊留在原本的位置（移動 ' + Math.round(eggTop2 - eggTop) + ' px）');
+    ok(eggTop2 > 0 && eggTop2 < 844, '按的這顆膠囊還在畫面裡，不會被擠出去');
+    await B.E(() => { document.getElementById('view').style.paddingBottom = ''; });
+    await B.shot('photo-one');
+    await B.click(`.ph-cap[data-id="${egg}"]`);
+    ok((await B.$$('.ph-box')).length === 0, '再點一次同一顆 → 收起，畫面上沒有照片');
+    await B.click(`.ph-cap[data-id="${egg}"]`); await B.waitForSelector('.ph-box');
+    const reloads = await B.E(() => (window.__noReload = 1));
+    await B.click('.tabbar [data-id="#/buy"]'); await B.waitForSelector('#qa-name');
+    await B.click('.tabbar [data-id="#/"]'); await B.waitForSelector(`.ph-cap[data-id="${egg}"]`);
+    ok(await B.E(() => window.__noReload === 1), '（用底部分頁切換，不是重新整理）');
+    ok((await B.$$('.ph-box')).length === 0, '切到待買清單再回來 → 照片全部收起');
+
     console.log('重新整理、離線快取');
     await B.reload();
     ok(await B.until(() => !cloud.gate && db.items.some(i => i.name === '雞蛋')), '重新整理後不用重新登入，資料還在');
